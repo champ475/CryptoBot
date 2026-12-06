@@ -1,4 +1,4 @@
-"""Command line: ctrader data download|update|validate|list|markets"""
+"""Command line: ctrader data download|update|validate|list|markets, ctrader backtest run|list"""
 
 from __future__ import annotations
 
@@ -6,6 +6,13 @@ import argparse
 import json
 import time
 
+import pandas as pd
+
+from ctrader.backtest import costs
+from ctrader.backtest.benchmarks import run_benchmarks
+from ctrader.backtest.engine import run_backtest
+from ctrader.backtest.report import write_report
+from ctrader.backtest.validation import split_holdout
 from ctrader.config import load_settings
 from ctrader.data import store
 from ctrader.data.coindcx_client import CoinDCXClient
@@ -13,6 +20,7 @@ from ctrader.data.downloader import sync_all
 from ctrader.data.validate import validate_candles
 from ctrader.db import connect
 from ctrader.logging_setup import setup_logging
+from ctrader.strategies import REGISTRY, get_strategy
 
 
 def _pairs(args, settings) -> list[str]:
@@ -81,6 +89,66 @@ def cmd_markets(args, settings, conn) -> int:
     return 0
 
 
+def _coerce(v: str):
+    for cast in (int, float):
+        try:
+            return cast(v)
+        except ValueError:
+            pass
+    return v
+
+
+def parse_params(items: list[str] | None) -> dict:
+    out = {}
+    for item in items or []:
+        if "=" not in item:
+            raise SystemExit(f"--params expects key=value, got {item!r}")
+        k, v = item.split("=", 1)
+        out[k] = _coerce(v)
+    return out
+
+
+def cmd_backtest_list(args, settings, conn) -> int:
+    for name in sorted(REGISTRY):
+        print(name)
+    return 0
+
+
+def cmd_backtest_run(args, settings, conn) -> int:
+    ex = settings.data.exchange
+    pairs = _pairs(args, settings) if args.pairs else ["B-BTC_USDT"]
+    candles = {p: store.load_clean_candles(conn, ex, p, args.interval) for p in pairs}
+    empty = [p for p, df in candles.items() if df.empty]
+    if empty:
+        print(f"No stored {args.interval} data for: {', '.join(empty)}. Run `ctrader data download`.")
+        return 1
+    notes = []
+    candles = split_holdout(candles, settings.backtest.holdout_months, args.include_holdout)
+    notes.append(
+        "Holdout INCLUDED (final check only)" if args.include_holdout
+        else f"Last {settings.backtest.holdout_months} months withheld as holdout"
+    )
+    if args.end:
+        end = pd.Timestamp(args.end, tz="UTC")
+        candles = {p: df[df.index < end] for p, df in candles.items()}
+    start = pd.Timestamp(args.start, tz="UTC") if args.start else None
+    rules = {}
+    for p in pairs:
+        r = costs.load_market_rules(conn, ex, p)
+        if r:
+            rules[p] = r
+    strat = get_strategy(args.strategy, **parse_params(args.params))
+    capital = args.capital or settings.backtest.initial_capital
+    mrw = settings.backtest.min_rebalance_weight
+    res = run_backtest(strat, candles, settings.costs, capital, mrw, start, rules,
+                       liquidate_at_end=True)
+    results = {args.strategy: res, **run_benchmarks(candles, settings.costs, capital, mrw, start)}
+    out = write_report(results, args.strategy, args.interval, settings.reports_dir, notes)
+    print((out / "summary.md").read_text(encoding="utf-8"))
+    print(f"Report written to {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ctrader")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -100,6 +168,21 @@ def main(argv: list[str] | None = None) -> int:
         if name == "validate":
             p.add_argument("-v", "--verbose", action="store_true")
         p.set_defaults(func=fn)
+
+    bt = sub.add_parser("backtest", help="backtesting commands")
+    bsub = bt.add_subparsers(dest="cmd", required=True)
+    bsub.add_parser("list", help="list available strategies").set_defaults(func=cmd_backtest_list)
+    run = bsub.add_parser("run", help="run a strategy plus benchmarks and write a report")
+    run.add_argument("--strategy", required=True)
+    run.add_argument("--pairs", help="comma-separated pairs (one quote currency); default BTC_USDT")
+    run.add_argument("--interval", default="1d", choices=["1h", "4h", "1d"])
+    run.add_argument("--start", help="first traded date, YYYY-MM-DD (earlier bars = warm-up)")
+    run.add_argument("--end", help="exclusive end date, YYYY-MM-DD")
+    run.add_argument("--capital", type=float, help="initial capital (default from settings)")
+    run.add_argument("--params", nargs="*", help="strategy parameters as key=value")
+    run.add_argument("--include-holdout", action="store_true",
+                     help="include the withheld final months (final check only)")
+    run.set_defaults(func=cmd_backtest_run)
 
     args = parser.parse_args(argv)
     settings = load_settings()

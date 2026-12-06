@@ -42,6 +42,13 @@ class CostSettings(BaseModel):
     tax_gain_pct: float = 30.0
 
 
+class BacktestSettings(BaseModel):
+    initial_capital: float = 100000.0
+    min_rebalance_weight: float = 0.01   # ignore weight changes smaller than this
+    holdout_months: int = 12             # last N months withheld unless explicitly included
+    reports_dir: str = "reports"
+
+
 class Secrets(BaseModel):
     coindcx_api_key: str = ""
     coindcx_api_secret: str = ""
@@ -53,11 +60,16 @@ class Settings(BaseModel):
     paths: Paths = Field(default_factory=Paths)
     data: DataSettings = Field(default_factory=DataSettings)
     costs: CostSettings = Field(default_factory=CostSettings)
+    backtest: BacktestSettings = Field(default_factory=BacktestSettings)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)
 
     @property
     def db_path(self) -> Path:
         return _abs(self.paths.db)
+
+    @property
+    def reports_dir(self) -> Path:
+        return _abs(self.backtest.reports_dir)
 
     @property
     def log_dir(self) -> Path:

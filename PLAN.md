@@ -6,8 +6,8 @@ Background and constraints: `IDEA.md`. Session handoff / how to run: `CLAUDE.md`
 | Phase | Status |
 |---|---|
 | 1. Foundation + data pipeline | **DONE** (2026-12-06) |
-| 2. Backtester | next |
-| 3. Strategy research | pending |
+| 2. Backtester | **DONE** (2026-12-06) |
+| 3. Strategy research | next |
 | 4. Paper-trading engine | pending |
 | 5. Paper evaluation | pending |
 | 6. Live pilot | pending |
@@ -53,7 +53,7 @@ Commands: `ctrader data download|update|validate|list|markets [--pairs ...]`.
 
 ---
 
-## PHASE 2 — Backtester (next)
+## PHASE 2 — Backtester: DONE
 **Goal:** a trustworthy engine that turns a strategy plus cleaned candles into cost-adjusted results.
 
 Files: `src/ctrader/backtest/{costs,engine,portfolio,metrics,report}.py`, `tests/test_costs.py`, `tests/test_engine.py`, `tests/test_metrics.py`.
@@ -73,12 +73,32 @@ Files: `src/ctrader/backtest/{costs,engine,portfolio,metrics,report}.py`, `tests
 
 **Done when:** (a) a hand-checkable scenario (e.g. buy at 100, sell at 110) matches the engine to the paisa; (b) a fixture proves no look-ahead (a strategy that peeks at the next bar must NOT beat the benchmark); (c) buy-and-hold BTC over the full history reproduces the price return minus costs; (d) all tests pass.
 
-## PHASE 3 — Strategy research
-- `strategies/` with a `Strategy` base class (`target_weights(history) -> dict`). Candidates: MA crossover, Donchian breakout, momentum rotation, DCA + trend filter, volatility-targeted trend.
-- **Write `docs/criteria.md` BEFORE running anything.** Suggested acceptance bar: beats buy-and-hold BTC on risk-adjusted return after all costs and tax; max drawdown below an agreed cap; ≥30 trades across the history or a stated reason why not; positive in ≥70% of walk-forward windows; stable across neighbouring parameters; works on ≥3 assets.
-- Record every run (including failures) in `docs/research_log.md`. Hold out the last 12 months untouched until the final check.
-- Prefer USDT pairs (0.17% vs 0.50% fees). Model the one-time INR↔USDT conversion cost.
-- **Done when:** one or more strategies pass the criteria, or we document that none do (a valid result; then iterate on ideas).
+Delivered: `backtest/{costs,portfolio,engine,metrics,benchmarks,validation,report}.py`, `strategies/{base,reference}.py` (buy_and_hold, equal_weight only), CLI `ctrader backtest run|list`, 69 passing tests. All four "done when" checks pass (paisa-exact hand scenario, look-ahead fixture proven to fail when the engine is mutated to fill same-bar, BTC buy-and-hold matches price return minus analytic costs on stored data, tests green).
+
+Design notes: engine is pre-tax (fee+GST, slippage, TDS are cash); 30% tax is computed per sell on average-cost gain and reported as post-tax figures (TDS not credited, conservative). Positions are liquidated at the last close so strategies and benchmarks pay exit costs. `split_holdout` withholds the last 12 months by default; `--include-holdout` is for the final check only. Strategies may return `None` to hold. One quote currency per run.
+
+## PHASE 3 — Strategy research (next; start here in a new session)
+
+### Handoff: what Phase 2 gives you (all tested)
+- `run_backtest(strategy, candles, cfg, capital, min_rebalance_weight, trade_start, market_rules, liquidate_at_end)` in `backtest/engine.py` returns a `BacktestResult` (equity, trades, config).
+- `compute_metrics(result, interval)`; `run_benchmarks(...)` (buy-and-hold BTC, equal-weight hold); `write_report(...)`.
+- `validation.py`: `split_holdout` (last 12 months withheld by default), `walk_forward`, `param_sweep`, `walk_forward_windows`. Not yet wired into the CLI.
+- Strategy interface (`strategies/base.py`): `target_weights(history) -> {pair: weight} | None`, plus `reset()`. History holds closed bars only; weights are long-only and sum to <= 1. Register new strategies in `strategies/__init__.py` `REGISTRY`.
+- One quote currency per run (USDT or INR). Mixed runs are rejected.
+- Known limits: no INR<->USDT conversion cost yet; 30% tax is per-sell with no loss offset; TDS is not credited against tax.
+
+### Step order
+1. **Write `docs/criteria.md` FIRST and commit it before running any strategy.** Fix: benchmark (buy-and-hold BTC, risk-adjusted, after costs and tax), max drawdown cap (owner decides; suggest -35% to -50%), minimum trades (>= 30 or a stated reason), walk-forward positive in >= 70% of windows, neighbouring-parameter stability, works on >= 3 assets, holdout rule, and what "fail" means.
+2. **CLI wiring:** `ctrader backtest sweep` and `ctrader backtest walkforward` using `param_sweep` / `walk_forward`; each run appends a row to `docs/research_log.md` (strategy, params, pairs, period, key metrics, verdict), failures included.
+3. **Strategies** in `src/ctrader/strategies/` (one file each, with unit tests on synthetic data checking signal logic and no look-ahead): MA crossover, Donchian breakout, momentum rotation (top-N by lookback return), DCA + trend filter, volatility-targeted trend. Parameter grids small and declared up front.
+4. **Run on the development window only** (holdout withheld). Sweep, then walk-forward. Check neighbouring-parameter stability and >= 3 assets.
+5. **Cost realism:** prefer USDT pairs (0.17% vs 0.50%); add a one-time INR<->USDT conversion cost model (fee + spread + TDS implications) and confirm the owner's real fee tier before trusting INR numbers.
+6. **Final check:** run survivors once with `--include-holdout`. Record the result whatever it is.
+7. Update `PLAN.md`/`CLAUDE.md` status; list passing strategies and their locked parameters for Phase 4.
+
+**Done when:** one or more strategies pass `docs/criteria.md` including the holdout, or we document that none do (a valid result; then iterate on ideas, never on the holdout).
+
+Rules: no strategy results are viewed before criteria exist; no tuning on the holdout; every run is logged.
 
 ## PHASE 4 — Paper-trading engine
 - `broker/base.py` interface; `PaperBroker` (virtual ₹1,00,000; fills against live ticker/order book with fee, GST, TDS, slippage, latency) and a `CoinDCXBroker` stub.
@@ -108,4 +128,4 @@ Files: `src/ctrader/backtest/{costs,engine,portfolio,metrics,report}.py`, `tests
 - Owner to confirm their CoinDCX fee level (profile/fee page). Default assumption: Regular 1.
 - Owner to confirm TDS/tax treatment with a CA (affects the cost model only by config).
 - Create Telegram bot (token + chat id into `.env`) before Phase 4.
-- Decide the drawdown cap and risk limits when writing `docs/criteria.md` in Phase 3.
+- Decide the drawdown cap and risk limits when writing `docs/criteria.md` (first step of Phase 3).

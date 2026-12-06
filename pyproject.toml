@@ -17,6 +17,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "tenacity>=8.2",
     "pyarrow>=15.0",
+    "matplotlib>=3.8",
 ]
 
 [project.optional-dependencies]

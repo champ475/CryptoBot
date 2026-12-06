@@ -1,7 +1,10 @@
 import sqlite3
 
+import numpy as np
+import pandas as pd
 import pytest
 
+from ctrader.config import CostSettings
 from ctrader.db import init_schema
 
 
@@ -45,3 +48,19 @@ class FakeSource:
             if (start_ms is None or c["time"] >= start_ms) and (end_ms is None or c["time"] <= end_ms)
         ]
         return sel[-limit:]  # newest `limit` candles in the window, as the real API does
+
+
+ZERO = CostSettings(
+    fee_pct_by_quote={"INR": 0.0, "USDT": 0.0}, gst_on_fee_pct=0, slippage_bps=0,
+    tds_sell_pct=0, tax_gain_pct=0,
+)
+
+
+def bars(opens, closes=None, start="2024-01-01"):
+    closes = closes if closes is not None else opens
+    idx = pd.date_range(start, periods=len(opens), freq="D", tz="UTC", name="open_time")
+    o = np.asarray(opens, float)
+    c = np.asarray(closes, float)
+    return pd.DataFrame(
+        {"open": o, "high": np.maximum(o, c) + 1, "low": np.minimum(o, c) - 1, "close": c,
+         "volume": 1.0}, index=idx)

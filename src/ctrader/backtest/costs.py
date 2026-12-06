@@ -1,0 +1,86 @@
+"""Pure cost functions. All percentages in config are in percent (0.5 means 0.5%)."""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from dataclasses import dataclass
+
+from ctrader.config import CostSettings
+
+
+def quote_of(pair: str) -> str:
+    """'B-BTC_USDT' -> 'USDT'."""
+    try:
+        return pair.rsplit("_", 1)[1]
+    except IndexError as e:
+        raise ValueError(f"Cannot parse quote currency from pair {pair!r}") from e
+
+
+def fee_rate(quote: str, cfg: CostSettings) -> float:
+    """Effective fee fraction per side including GST on the fee."""
+    if quote not in cfg.fee_pct_by_quote:
+        raise ValueError(f"No fee configured for quote currency {quote!r}")
+    return cfg.fee_pct_by_quote[quote] / 100.0 * (1.0 + cfg.gst_on_fee_pct / 100.0)
+
+
+def fee(notional: float, quote: str, cfg: CostSettings) -> float:
+    return notional * fee_rate(quote, cfg)
+
+
+def apply_slippage(price: float, side: str, bps: float) -> float:
+    """Slippage always moves the price against the trader."""
+    if side == "buy":
+        return price * (1.0 + bps / 10_000.0)
+    if side == "sell":
+        return price * (1.0 - bps / 10_000.0)
+    raise ValueError(f"side must be 'buy' or 'sell', got {side!r}")
+
+
+def tds(sell_value: float, cfg: CostSettings) -> float:
+    return sell_value * cfg.tds_sell_pct / 100.0
+
+
+def tax_on_gain(gain: float, cfg: CostSettings) -> float:
+    """Flat tax on positive gains only; losses are not offset."""
+    return max(gain, 0.0) * cfg.tax_gain_pct / 100.0
+
+
+def round_qty(qty: float, step: float | None) -> float:
+    """Floor qty to a multiple of step (tolerant of float error, e.g. 0.3/0.1)."""
+    if not step or step <= 0:
+        return qty
+    n = math.floor(qty / step + 1e-9)
+    decimals = max(0, -math.floor(math.log10(step))) if step < 1 else 0
+    return round(n * step, decimals + 2)
+
+
+@dataclass(frozen=True)
+class MarketRules:
+    min_notional: float = 0.0
+    min_quantity: float = 0.0
+    step: float | None = None
+
+
+def meets_min_notional(qty: float, price: float, rules: MarketRules | None) -> bool:
+    if rules is None:
+        return qty > 0
+    return qty > 0 and qty >= rules.min_quantity and qty * price >= rules.min_notional
+
+
+def load_market_rules(conn: sqlite3.Connection, exchange: str, pair: str) -> MarketRules | None:
+    """Latest stored markets_details snapshot for a pair, or None if never fetched."""
+    row = conn.execute(
+        "SELECT details FROM market_snapshots WHERE exchange=? AND pair=? "
+        "ORDER BY fetched_at DESC LIMIT 1",
+        (exchange, pair),
+    ).fetchone()
+    if not row:
+        return None
+    d = json.loads(row[0])
+    return MarketRules(
+        min_notional=float(d.get("min_notional") or 0.0),
+        min_quantity=float(d.get("min_quantity") or 0.0),
+        step=float(d["step"]) if d.get("step") else None,
+    )

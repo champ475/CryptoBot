@@ -40,3 +40,10 @@ costs:
   slippage_bps: 5
   tds_sell_pct: 1.0          # 1% TDS on VDA transfers
   tax_gain_pct: 30.0         # flat tax on gains, no loss offset
+
+# Backtester (Phase 2)
+backtest:
+  initial_capital: 100000
+  min_rebalance_weight: 0.01   # skip rebalances smaller than 1% of equity
+  holdout_months: 12           # last 12 months withheld unless --include-holdout
+  reports_dir: reports

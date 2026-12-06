@@ -138,7 +138,7 @@ def sync_all(
         for interval in native_intervals:
             try:
                 n = update(conn, source, exchange, pair, interval, limit)
-            except Exception as exc:  # keep going: one bad pair must not stop the rest
+            except Exception as exc:  # noqa: BLE001  keep going: one bad pair must not stop the rest
                 log.error("%s %s failed: %s", pair, interval, exc)
                 n = -1
             result[(pair, interval)] = n
