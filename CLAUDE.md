@@ -1,0 +1,33 @@
+# Crypto Automate Trading: project guide
+
+Automated spot crypto trading on CoinDCX (India): backtest -> paper trade -> small live pilot. Read `IDEA.md` (why/constraints) and `PLAN.md` (phases, status, verified facts) first.
+
+## Current state
+Phase 1 (data pipeline) is complete. Next is Phase 2 (backtester); its full spec is in `PLAN.md`.
+
+## Setup and commands (Windows, PowerShell or Git Bash)
+```
+.venv\Scripts\python -m pytest -q          # tests (17 pass)
+.venv\Scripts\ruff check src tests         # lint
+.venv\Scripts\ctrader data update          # fetch new closed candles for all configured pairs
+.venv\Scripts\ctrader data validate        # gap / OHLC checks (1h/4h gaps are known and expected)
+.venv\Scripts\ctrader data list            # stored ranges
+```
+If `.venv` is missing: `py -3.11 -m venv .venv` then `.venv\Scripts\python -m pip install -e ".[dev]"`. The SQLite DB (`data/ctrader.db`) is gitignored; rebuild with `ctrader data download`.
+
+## Rules that matter
+- **Backtests and strategies must load data with `load_clean_candles()`**, never `load_candles()`. Early INR data is corrupt.
+- Signals use the closed bar; fills happen at the **next bar's open**. No look-ahead.
+- Costs are never optional: per-quote fee + 18% GST, slippage, 1% TDS on sells, 30% tax on gains (`config/settings.yaml`).
+- Never store the still-forming candle. Never fill data gaps silently.
+- Secrets only in `.env` (gitignored). Phase 1-3 need no keys. Never log keys.
+- Spot only. No leverage or futures unless the owner decides otherwise later.
+- Success criteria must be written (`docs/criteria.md`) before strategy results are viewed. Hold out the last 12 months.
+- Honest reporting: if a strategy fails, record it and say so.
+
+## Layout
+`src/ctrader/{config,db,logging_setup,cli}.py`, `src/ctrader/data/{coindcx_client,downloader,store,validate}.py`, `config/settings.yaml`, `tests/`.
+Planned: `backtest/`, `strategies/`, `risk/`, `broker/`, `notify/`, `app/`.
+
+## Owner
+AI engineer; comfortable in any language. Claude writes code, owner reviews/tests. Paper trading runs on the owner's Windows PC (24/7). Alerts via Telegram.

@@ -1,0 +1,42 @@
+# Central configuration. Secrets live in .env, not here.
+paths:
+  db: data/ctrader.db
+  log_dir: logs
+
+data:
+  exchange: coindcx
+  # CoinDCX native candle intervals: 1m, 15m, 1h, 1d. Others are derived by resampling.
+  native_intervals: [1h, 1d]
+  derived_intervals:
+    4h: {source: 1h, rule: 4h}
+  # Candidate universe (CoinDCX pair codes). Final selection is data-driven (Phase 3).
+  pairs:
+    - B-BTC_USDT
+    - B-ETH_USDT
+    - B-SOL_USDT
+    - B-BNB_USDT
+    - B-XRP_USDT
+    - B-ADA_USDT
+    - B-DOGE_USDT
+    - B-LINK_USDT
+    - B-LTC_USDT
+    - I-BTC_INR
+    - I-ETH_INR
+  request_limit: 1000        # CoinDCX max candles per request
+  min_request_interval_s: 0.25
+
+# Cost model inputs (used from Phase 2). Verify TDS/tax treatment with a CA.
+# Fees read from coindcx.com/fees on 2026-12-06. Levels update Mondays on 30-day spot volume.
+# Regular 1 (<Rs 2L/30d) INR spot 0.50%, Regular 2 (2L-5L) 0.42%, VIP1 (5L-75L) 0.17%.
+# Spot C2C (crypto-crypto, e.g. USDT pairs) is a flat 0.17% for all levels.
+# 18% GST is charged on top of the fee.
+costs:
+  fee_pct_by_quote:
+    INR: 0.50                # Regular 1; maker and taker identical
+    USDT: 0.17               # C2C flat
+  gst_on_fee_pct: 18.0
+  taker_fee_pct: 0.17        # legacy default (USDT); prefer fee_pct_by_quote
+  maker_fee_pct: 0.17
+  slippage_bps: 5
+  tds_sell_pct: 1.0          # 1% TDS on VDA transfers
+  tax_gain_pct: 30.0         # flat tax on gains, no loss offset

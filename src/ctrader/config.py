@@ -1,0 +1,84 @@
+"""Typed settings loaded from config/settings.yaml, with secrets from .env."""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Paths(BaseModel):
+    db: str = "data/ctrader.db"
+    log_dir: str = "logs"
+
+
+class DerivedInterval(BaseModel):
+    source: str
+    rule: str
+
+
+class DataSettings(BaseModel):
+    exchange: str = "coindcx"
+    native_intervals: list[str] = Field(default_factory=lambda: ["1h", "1d"])
+    derived_intervals: dict[str, DerivedInterval] = Field(default_factory=dict)
+    pairs: list[str] = Field(default_factory=list)
+    request_limit: int = 1000
+    min_request_interval_s: float = 0.25
+
+
+class CostSettings(BaseModel):
+    fee_pct_by_quote: dict[str, float] = Field(default_factory=lambda: {"INR": 0.50, "USDT": 0.17})
+    gst_on_fee_pct: float = 18.0
+    taker_fee_pct: float = 0.17
+    maker_fee_pct: float = 0.17
+    slippage_bps: float = 5
+    tds_sell_pct: float = 1.0
+    tax_gain_pct: float = 30.0
+
+
+class Secrets(BaseModel):
+    coindcx_api_key: str = ""
+    coindcx_api_secret: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+
+class Settings(BaseModel):
+    paths: Paths = Field(default_factory=Paths)
+    data: DataSettings = Field(default_factory=DataSettings)
+    costs: CostSettings = Field(default_factory=CostSettings)
+    secrets: Secrets = Field(default_factory=Secrets, repr=False)
+
+    @property
+    def db_path(self) -> Path:
+        return _abs(self.paths.db)
+
+    @property
+    def log_dir(self) -> Path:
+        return _abs(self.paths.log_dir)
+
+
+def _abs(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+@lru_cache(maxsize=1)
+def load_settings(config_path: str | None = None) -> Settings:
+    load_dotenv(PROJECT_ROOT / ".env")
+    path = Path(config_path) if config_path else PROJECT_ROOT / "config" / "settings.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    settings = Settings(**raw)
+    settings.secrets = Secrets(
+        coindcx_api_key=os.getenv("COINDCX_API_KEY", ""),
+        coindcx_api_secret=os.getenv("COINDCX_API_SECRET", ""),
+        telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", ""),
+    )
+    return settings
