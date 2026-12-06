@@ -213,13 +213,13 @@ def cmd_backtest_sweep(args, settings, conn) -> int:
         out.mkdir(parents=True, exist_ok=True)
         sw.to_csv(out / "sweep.csv", index=False)
         show = [*cols, "post_tax_sharpe", "post_tax_calmar", "post_tax_max_drawdown",
-                "post_tax_cagr", "round_trips"]
+                "inr_post_tax_cagr", "inr_post_tax_calmar", "round_trips"]
         print(f"\n== {args.strategy} on {label}  {start.date()} -> {end.date()}  "
               f"({len(sw)} valid cells) ==")
         print(sw[show].sort_values("post_tax_sharpe", ascending=False).head(15)
               .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
         print(f"BTC buy&hold: post-tax Sharpe {bench['post_tax_sharpe']:.2f}, Calmar "
-              f"{bench['post_tax_calmar']:.2f}, DD {bench['post_tax_max_drawdown']:.0%}")
+              f"{bench['inr_post_tax_calmar']:.2f} (INR-net), DD {bench['post_tax_max_drawdown']:.0%}")
         if sel["selected"] is not None:
             r = sw.loc[sel["selected"]]
             result = (f"selected {_params_str(r, cols)}: Sharpe {r['post_tax_sharpe']:.2f}, "

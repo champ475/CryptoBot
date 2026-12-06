@@ -32,6 +32,12 @@ class DataSettings(BaseModel):
     min_request_interval_s: float = 0.25
 
 
+class FundingSettings(BaseModel):
+    """INR <-> USDT conversion on the I-USDT_INR market (INR in, USDT pairs, INR out)."""
+    fee_pct: float = 0.50          # INR spot fee, Regular 1 (GST added from costs.gst_on_fee_pct)
+    half_spread_bps: float = 16.0  # half of the ~32 bps book spread seen 2026-12-06
+
+
 class CostSettings(BaseModel):
     fee_pct_by_quote: dict[str, float] = Field(default_factory=lambda: {"INR": 0.50, "USDT": 0.17})
     gst_on_fee_pct: float = 18.0
@@ -40,6 +46,7 @@ class CostSettings(BaseModel):
     slippage_bps: float = 5
     tds_sell_pct: float = 1.0
     tax_gain_pct: float = 30.0
+    funding: FundingSettings = Field(default_factory=FundingSettings)
 
 
 class BacktestSettings(BaseModel):

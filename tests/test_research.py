@@ -79,16 +79,16 @@ def test_select_params_rejects_isolated_spike():
     df.loc[4, "post_tax_sharpe"] = 5.0  # one spike, neighbours weak
     sel = select_params(df, ["a", "b"], bench_sharpe=0.5, min_share=0.7)
     assert not sel["stable"] and sel["selected"] is None
-    ok, fails = sweep_verdict(sel, df, {"post_tax_sharpe": 0.5, "post_tax_calmar": 0.5},
+    ok, fails = sweep_verdict(sel, df, {"post_tax_sharpe": 0.5, "inr_post_tax_calmar": 0.5},
                               ResearchSettings())
     assert not ok and "stability" in fails[0]
 
 
 def test_sweep_verdict_flags_drawdown_trades_and_benchmark():
-    df = pd.DataFrame([{"a": 1, "post_tax_sharpe": 0.4, "post_tax_calmar": 0.1,
+    df = pd.DataFrame([{"a": 1, "post_tax_sharpe": 0.4, "inr_post_tax_calmar": 0.1,
                         "post_tax_max_drawdown": -0.6, "round_trips": 5}])
     sel = {"stable": True, "selected": 0, "share": 1.0, "best": 0}
-    ok, fails = sweep_verdict(sel, df, {"post_tax_sharpe": 0.9, "post_tax_calmar": 0.9},
+    ok, fails = sweep_verdict(sel, df, {"post_tax_sharpe": 0.9, "inr_post_tax_calmar": 0.9},
                               ResearchSettings())
     assert not ok and len(fails) == 4
 

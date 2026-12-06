@@ -90,7 +90,13 @@ def compute_metrics(res: BacktestResult, interval: str) -> dict:
     post_final = final - tax
     post_years = years
 
+    funding = float(res.config.get("funding_factor", 1.0))  # 1.0 for results not built by the engine
+    inr_post = post_final * funding
+    inr_cagr = (inr_post / init) ** (1.0 / years) - 1.0 if inr_post > 0 and years > 0 else float("nan")
+    post = _post_tax_stats(res, ppy, years)
+
     return {
+        "years": years,
         "final_equity": final,
         "total_return": total_return,
         "cagr": cagr,
@@ -113,5 +119,12 @@ def compute_metrics(res: BacktestResult, interval: str) -> dict:
         "post_tax_total_return": post_final / init - 1.0,
         "post_tax_cagr": (post_final / init) ** (1.0 / post_years) - 1.0
         if post_final > 0 and post_years > 0 else float("nan"),
-        **_post_tax_stats(res, ppy, years),
+        **post,
+        # Funded in INR: conversion in/out and TDS on the exit are applied once to the whole run.
+        "funding_factor": funding,
+        "inr_post_tax_final_equity": inr_post,
+        "inr_post_tax_total_return": inr_post / init - 1.0,
+        "inr_post_tax_cagr": inr_cagr,
+        "inr_post_tax_calmar": _ratio(inr_cagr, abs(post["post_tax_max_drawdown"]))
+        if post["post_tax_max_drawdown"] < 0 else float("nan"),
     }

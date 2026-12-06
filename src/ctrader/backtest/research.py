@@ -132,9 +132,9 @@ def sweep_verdict(sel: dict, sweep: pd.DataFrame, bench: dict, rs: ResearchSetti
         fails.append(f"round trips {int(row['round_trips'])} < {rs.min_round_trips}")
     if not row["post_tax_sharpe"] > bench["post_tax_sharpe"]:
         fails.append(f"post-tax Sharpe {row['post_tax_sharpe']:.2f} <= BTC {bench['post_tax_sharpe']:.2f}")
-    bc = bench["post_tax_calmar"]
-    if not (row["post_tax_calmar"] > bc or math.isnan(bc)):
-        fails.append(f"post-tax Calmar {row['post_tax_calmar']:.2f} <= BTC {bc:.2f}")
+    bc = bench["inr_post_tax_calmar"]
+    if not (row["inr_post_tax_calmar"] > bc or math.isnan(bc)):
+        fails.append(f"INR-net post-tax Calmar {row['inr_post_tax_calmar']:.2f} <= BTC {bc:.2f}")
     return not fails, fails
 
 

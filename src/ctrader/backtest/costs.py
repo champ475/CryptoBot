@@ -29,6 +29,27 @@ def fee(notional: float, quote: str, cfg: CostSettings) -> float:
     return notional * fee_rate(quote, cfg)
 
 
+def funding_factors(cfg: CostSettings) -> tuple[float, float]:
+    """(entry, exit) multipliers for converting INR -> USDT and back at a constant mid rate.
+
+    Entry: buy USDT at mid*(1+h) and pay the fee on top, so 1 INR becomes 1/((1+h)(1+r)) USDT
+    (at mid). Exit: sell at mid*(1-h) and lose fee r and TDS t from proceeds. FX drift of USDT
+    against INR is ignored (assumed zero), as is any tax on it.
+    """
+    f = cfg.funding
+    r = f.fee_pct / 100.0 * (1.0 + cfg.gst_on_fee_pct / 100.0)
+    h = f.half_spread_bps / 10_000.0
+    return 1.0 / ((1.0 + h) * (1.0 + r)), (1.0 - h) * (1.0 - r - cfg.tds_sell_pct / 100.0)
+
+
+def funding_factor(quote: str, cfg: CostSettings) -> float:
+    """One-time round-trip multiplier for funding a run in INR. 1.0 when the quote is INR."""
+    if quote == "INR":
+        return 1.0
+    entry, exit_ = funding_factors(cfg)
+    return entry * exit_
+
+
 def apply_slippage(price: float, side: str, bps: float) -> float:
     """Slippage always moves the price against the trader."""
     if side == "buy":

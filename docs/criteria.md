@@ -7,7 +7,7 @@ Written before any strategy result was viewed. Changing a threshold after result
 - Fees: USDT pairs 0.17% + 18% GST per side (Regular 1 tier assumed; owner's real tier unconfirmed).
 - Slippage 5 bps per side (sensitivity at 10 and 20 bps on candidates).
 - TDS 1% on every sell; tax 30% on gains per sell, no loss offset (reported as post-tax figures).
-- Funding path: INR in, USDT pairs, INR out. A one-time INR<->USDT conversion cost is applied (Phase 3 step 3). Until it exists, USDT results are labelled "pre-conversion".
+- Funding path: INR in, USDT pairs, INR out. A one-time INR<->USDT conversion cost on the I-USDT_INR market is applied to the whole run (INR 0.50% fee + 18% GST each way, 16 bps half-spread each way, 1% TDS on the exit; about 2.5% in total, factor 0.975). Walk-forward windows stay in USDT, so the conversion is not repeated per window. USDT/INR price drift is ignored. The benchmark Calmar comparison uses the INR-net figures for both sides.
 - Data: `load_clean_candles()` only. Development window = all data except the last 12 months.
 - Universe: B-BTC, ETH, BNB, XRP, LTC, ADA, LINK, SOL, DOGE (all `_USDT`). Survivorship caveat: these are today's survivors.
 
@@ -46,3 +46,4 @@ Failing any criterion is a fail. It is recorded in the research log with the sam
 
 ## Change log
 - 2026-12-06: initial version. Drawdown cap -50% and INR-in/USDT/INR-out funding path chosen by the owner.
+- 2026-12-06: clarified (no threshold changed) how the funding conversion is modelled and that the Calmar comparison is INR-net. Spread taken from one order-book snapshot (bid 104.17 / ask 104.50).

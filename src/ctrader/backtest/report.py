@@ -36,6 +36,8 @@ _ROWS = [
     ("POST-TAX final equity", "post_tax_final_equity", "{:,.2f}"),
     ("POST-TAX total return", "post_tax_total_return", "{:.1%}"),
     ("POST-TAX CAGR", "post_tax_cagr", "{:.1%}"),
+    ("INR-NET post-tax final equity", "inr_post_tax_final_equity", "{:,.2f}"),
+    ("INR-NET post-tax CAGR", "inr_post_tax_cagr", "{:.1%}"),
 ]
 
 

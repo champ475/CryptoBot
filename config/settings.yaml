@@ -40,6 +40,12 @@ costs:
   slippage_bps: 5
   tds_sell_pct: 1.0          # 1% TDS on VDA transfers
   tax_gain_pct: 30.0         # flat tax on gains, no loss offset
+  # INR -> USDT at the start and USDT -> INR (with TDS) at the end of a USDT-pair run.
+  # Market I-USDT_INR: min order Rs100, step 0.01. Order book 2026-12-06: bid 104.17 / ask 104.50
+  # (~32 bps spread, bid side thin ~1.5k USDT at the top). One snapshot only; re-check before live.
+  funding:
+    fee_pct: 0.50            # INR spot fee, Regular 1 (+18% GST)
+    half_spread_bps: 16
 
 # Backtester (Phase 2)
 backtest:

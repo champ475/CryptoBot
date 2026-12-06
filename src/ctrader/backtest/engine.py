@@ -135,6 +135,7 @@ def run_backtest(
             "slippage_bps": cfg.slippage_bps,
             "tds_sell_pct": cfg.tds_sell_pct,
             "tax_gain_pct": cfg.tax_gain_pct,
+            "funding_factor": costs.funding_factor(quote, cfg),
             "min_rebalance_weight": min_rebalance_weight,
             "liquidate_at_end": liquidate_at_end,
             "first_bar": str(times[0]) if times else None,

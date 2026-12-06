@@ -74,3 +74,50 @@ def test_load_market_rules(conn):
     )
     rules = costs.load_market_rules(conn, "coindcx", "B-BTC_USDT")
     assert rules == MarketRules(min_notional=10, min_quantity=1e-5, step=1e-5)  # latest wins
+
+
+# ---- INR <-> USDT funding conversion ----
+
+def test_funding_round_trip_matches_hand_calculation_to_the_paisa():
+    from ctrader.backtest.costs import funding_factor
+    from ctrader.config import CostSettings, FundingSettings
+
+    cfg = CostSettings(gst_on_fee_pct=18.0, tds_sell_pct=1.0,
+                       funding=FundingSettings(fee_pct=0.5, half_spread_bps=16))
+    mid = 100.0
+    ask, bid = mid * 1.0016, mid * 0.9984          # book spread around mid
+    fee = 0.005 * 1.18                              # 0.59% incl. GST
+    usdt = 100_000 / (ask * (1 + fee))              # INR 1,00,000 buys USDT; fee on top
+    inr_back = usdt * bid * (1 - fee - 0.01)        # sell at bid; fee and 1% TDS from proceeds
+    assert inr_back == pytest.approx(100_000 * funding_factor("USDT", cfg) , abs=0.005)
+    assert 97_400 < inr_back < 97_600               # ~2.5% total: 0.32 spread + 2x0.59 fee + 1 TDS
+
+
+def test_funding_factor_is_one_for_inr_quote():
+    from ctrader.backtest.costs import funding_factor
+    from ctrader.config import CostSettings
+
+    assert funding_factor("INR", CostSettings()) == 1.0
+
+
+def test_inr_net_metrics_apply_funding_once_to_a_flat_run():
+    from conftest import bars
+
+    from ctrader.backtest.engine import run_backtest
+    from ctrader.backtest.metrics import compute_metrics
+    from ctrader.config import CostSettings, FundingSettings
+    from ctrader.strategies.base import Strategy
+
+    class Idle(Strategy):
+        def target_weights(self, history):
+            return {}
+
+    cfg = CostSettings(funding=FundingSettings(fee_pct=0.5, half_spread_bps=16))
+    m = compute_metrics(run_backtest(Idle(), {"B-X_USDT": bars([100.0] * 10)}, cfg, 100_000.0),
+                        "1d")
+    assert m["post_tax_final_equity"] == pytest.approx(100_000)
+    assert m["inr_post_tax_final_equity"] == pytest.approx(
+        100_000 * m["funding_factor"]) and m["funding_factor"] < 0.98
+    m_inr = compute_metrics(run_backtest(Idle(), {"I-X_INR": bars([100.0] * 10)}, cfg, 100_000.0),
+                            "1d")
+    assert m_inr["inr_post_tax_final_equity"] == pytest.approx(100_000)
