@@ -1,10 +1,12 @@
-"""Command line: ctrader data download|update|validate|list|markets, ctrader backtest run|list"""
+"""Command line: ctrader data download|update|validate|list|markets,
+ctrader backtest run|list|sweep|walkforward"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import time
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -12,7 +14,15 @@ from ctrader.backtest import costs
 from ctrader.backtest.benchmarks import run_benchmarks
 from ctrader.backtest.engine import run_backtest
 from ctrader.backtest.report import write_report
-from ctrader.backtest.validation import split_holdout
+from ctrader.backtest.research import (
+    append_log,
+    benchmark_metrics,
+    parse_grid,
+    select_params,
+    sweep_verdict,
+    walkforward_verdict,
+)
+from ctrader.backtest.validation import param_sweep, split_holdout, walk_forward
 from ctrader.config import load_settings
 from ctrader.data import store
 from ctrader.data.coindcx_client import CoinDCXClient
@@ -149,6 +159,125 @@ def cmd_backtest_run(args, settings, conn) -> int:
     return 0
 
 
+def _research_units(args, settings, conn):
+    """Load development-window candles (holdout always withheld) and split into run units.
+
+    Returns (units, bench_candles) where units is [(label, {pair: candles})]. Single-asset
+    strategies run per pair; --basket runs all pairs together (rotation strategies).
+    """
+    ex, rs = settings.data.exchange, settings.research
+    pairs = _pairs(args, settings)
+    wanted = list(dict.fromkeys([*pairs, rs.benchmark_pair]))
+    loaded = {p: store.load_clean_candles(conn, ex, p, args.interval) for p in wanted}
+    empty = [p for p, df in loaded.items() if df.empty]
+    if empty:
+        raise SystemExit(f"No stored {args.interval} data for: {', '.join(empty)}")
+    loaded = split_holdout(loaded, settings.backtest.holdout_months, include_holdout=False)
+    bench = loaded[rs.benchmark_pair]
+    if args.basket:
+        return [("+".join(pairs), {p: loaded[p] for p in pairs})], bench
+    return [(p, {p: loaded[p]}) for p in pairs], bench
+
+
+def _factory(name):
+    return lambda **params: get_strategy(name, **params)
+
+
+def _period(candles) -> tuple[pd.Timestamp, pd.Timestamp]:
+    return (min(df.index[0] for df in candles.values()),
+            max(df.index[-1] for df in candles.values()))
+
+
+def _params_str(row, cols) -> str:
+    return ", ".join(f"{c}={row[c]:g}" if isinstance(row[c], float) else f"{c}={row[c]}"
+                     for c in cols)
+
+
+def cmd_backtest_sweep(args, settings, conn) -> int:
+    grid = parse_grid(args.grid)
+    if not grid:
+        raise SystemExit("--grid is required, e.g. --grid fast=10,20 slow=50,100")
+    units, bench_c = _research_units(args, settings, conn)
+    rs, cp = settings.research, settings.costs
+    capital, mrw = settings.backtest.initial_capital, settings.backtest.min_rebalance_weight
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    cols = list(grid)
+    for label, candles in units:
+        start, end = _period(candles)
+        sw = param_sweep(_factory(args.strategy), grid, candles, cp, capital, args.interval, mrw)
+        bench = benchmark_metrics(bench_c, rs.benchmark_pair, start, None if args.basket else
+                                  end + pd.Timedelta(seconds=1), cp, capital, args.interval, mrw)
+        sel = select_params(sw, cols, bench["post_tax_sharpe"], rs.stability_min_share)
+        passed, fails = sweep_verdict(sel, sw, bench, rs)
+        out = settings.reports_dir / f"{stamp}-sweep-{args.strategy}-{label.replace('+', '_')}"
+        out.mkdir(parents=True, exist_ok=True)
+        sw.to_csv(out / "sweep.csv", index=False)
+        show = [*cols, "post_tax_sharpe", "post_tax_calmar", "post_tax_max_drawdown",
+                "post_tax_cagr", "round_trips"]
+        print(f"\n== {args.strategy} on {label}  {start.date()} -> {end.date()}  "
+              f"({len(sw)} valid cells) ==")
+        print(sw[show].sort_values("post_tax_sharpe", ascending=False).head(15)
+              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+        print(f"BTC buy&hold: post-tax Sharpe {bench['post_tax_sharpe']:.2f}, Calmar "
+              f"{bench['post_tax_calmar']:.2f}, DD {bench['post_tax_max_drawdown']:.0%}")
+        if sel["selected"] is not None:
+            r = sw.loc[sel["selected"]]
+            result = (f"selected {_params_str(r, cols)}: Sharpe {r['post_tax_sharpe']:.2f}, "
+                      f"DD {r['post_tax_max_drawdown']:.0%}, {int(r['round_trips'])} trips; "
+                      f"stability {sel['share']:.0%}; BTC Sharpe {bench['post_tax_sharpe']:.2f}")
+        else:
+            result = (f"no stable cell (stability {sel['share']:.0%}); "
+                      f"BTC Sharpe {bench['post_tax_sharpe']:.2f}"
+                      if sel["best"] is not None else "no valid result")
+        verdict = "PASS (sweep criteria)" if passed else "FAIL: " + "; ".join(fails)
+        print(f"{result}\n{verdict}\nSaved {out}")
+        append_log(settings.research_log_path, "sweep", args.strategy, label, args.interval,
+                   f"{start.date()}..{end.date()}", len(sw), result, verdict)
+    return 0
+
+
+def cmd_backtest_walkforward(args, settings, conn) -> int:
+    grid = parse_grid(args.grid)
+    if not grid:
+        raise SystemExit("--grid is required, e.g. --grid fast=10,20 slow=50,100")
+    units, bench_c = _research_units(args, settings, conn)
+    rs, cp = settings.research, settings.costs
+    capital, mrw = settings.backtest.initial_capital, settings.backtest.min_rebalance_weight
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    train = args.train_months or rs.wf_train_months
+    test = args.test_months or rs.wf_test_months
+    for label, candles in units:
+        start, end = _period(candles)
+        wf = walk_forward(_factory(args.strategy), grid, candles, cp, capital, args.interval,
+                          train, test, args.select_metric, mrw)
+        if wf.empty:
+            print(f"{label}: not enough history for {train}m train + {test}m test windows")
+            append_log(settings.research_log_path, "walkforward", args.strategy, label,
+                       args.interval, f"{start.date()}..{end.date()}", 0, "no windows",
+                       "FAIL: insufficient history")
+            continue
+        bench_rets = [
+            benchmark_metrics(bench_c, rs.benchmark_pair, r.test_start, r.test_end, cp, capital,
+                              args.interval, mrw)["post_tax_total_return"]
+            for r in wf.itertuples()
+        ]
+        passed, fails, stats = walkforward_verdict(wf, bench_rets, rs)
+        out = settings.reports_dir / f"{stamp}-wf-{args.strategy}-{label.replace('+', '_')}"
+        out.mkdir(parents=True, exist_ok=True)
+        wf.assign(params=wf["params"].astype(str), btc_post_tax_return=bench_rets).to_csv(
+            out / "walkforward.csv", index=False)
+        show = wf.assign(btc=bench_rets)[["test_start", "params", "post_tax_total_return", "btc"]]
+        print(f"\n== walk-forward {args.strategy} on {label} ({train}m train / {test}m test) ==")
+        print(show.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+        result = (f"{stats['windows']} windows; positive {stats['positive_share']:.0%}; "
+                  f"median {stats['median']:.1%} vs BTC {stats['bench_median']:.1%}")
+        verdict = "PASS (walk-forward)" if passed else "FAIL: " + "; ".join(fails)
+        print(f"{result}\n{verdict}\nSaved {out}")
+        append_log(settings.research_log_path, "walkforward", args.strategy, label,
+                   args.interval, f"{start.date()}..{end.date()}", len(wf), result, verdict)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ctrader")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -183,6 +312,22 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--include-holdout", action="store_true",
                      help="include the withheld final months (final check only)")
     run.set_defaults(func=cmd_backtest_run)
+
+    for name, fn, helptext in [("sweep", cmd_backtest_sweep, "parameter grid on the development window"),
+                               ("walkforward", cmd_backtest_walkforward,
+                                "rolling train/test validation on the development window")]:
+        r = bsub.add_parser(name, help=helptext)
+        r.add_argument("--strategy", required=True)
+        r.add_argument("--pairs", help="comma-separated pairs (default: all configured)")
+        r.add_argument("--interval", default="1d", choices=["1h", "4h", "1d"])
+        r.add_argument("--grid", nargs="+", required=True, help="k=v1,v2,... per parameter")
+        r.add_argument("--basket", action="store_true",
+                       help="run all pairs together (rotation) instead of one run per pair")
+        if name == "walkforward":
+            r.add_argument("--train-months", type=int)
+            r.add_argument("--test-months", type=int)
+            r.add_argument("--select-metric", default="post_tax_sharpe")
+        r.set_defaults(func=fn)
 
     args = parser.parse_args(argv)
     settings = load_settings()

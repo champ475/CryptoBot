@@ -49,6 +49,19 @@ class BacktestSettings(BaseModel):
     reports_dir: str = "reports"
 
 
+class ResearchSettings(BaseModel):
+    """Thresholds mirroring docs/criteria.md. Change only with a dated entry in that file."""
+    max_drawdown: float = -0.50          # post-tax drawdown must be no worse than this
+    min_round_trips: int = 30
+    wf_train_months: int = 24
+    wf_test_months: int = 6
+    wf_min_positive_share: float = 0.70
+    stability_min_share: float = 0.70
+    min_pairs_passing: int = 3
+    benchmark_pair: str = "B-BTC_USDT"
+    research_log: str = "docs/research_log.md"
+
+
 class Secrets(BaseModel):
     coindcx_api_key: str = ""
     coindcx_api_secret: str = ""
@@ -61,6 +74,7 @@ class Settings(BaseModel):
     data: DataSettings = Field(default_factory=DataSettings)
     costs: CostSettings = Field(default_factory=CostSettings)
     backtest: BacktestSettings = Field(default_factory=BacktestSettings)
+    research: ResearchSettings = Field(default_factory=ResearchSettings)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)
 
     @property
@@ -70,6 +84,10 @@ class Settings(BaseModel):
     @property
     def reports_dir(self) -> Path:
         return _abs(self.backtest.reports_dir)
+
+    @property
+    def research_log_path(self) -> Path:
+        return _abs(self.research.research_log)
 
     @property
     def log_dir(self) -> Path:

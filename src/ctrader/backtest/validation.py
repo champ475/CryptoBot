@@ -69,6 +69,21 @@ def _grid(param_grid: dict[str, list]) -> list[dict]:
     return [dict(zip(keys, vals, strict=True)) for vals in itertools.product(*param_grid.values())]
 
 
+def valid_grid(factory: StrategyFactory, param_grid: dict[str, list]) -> list[dict]:
+    """Grid combinations the strategy accepts; a factory raising ValueError (e.g. fast >= slow)
+    drops that combination instead of aborting the sweep."""
+    out = []
+    for params in _grid(param_grid):
+        try:
+            factory(**params)
+        except ValueError:
+            continue
+        out.append(params)
+    if not out:
+        raise ValueError("No valid parameter combinations in the grid")
+    return out
+
+
 def _run(factory, params, candles, cfg, capital, interval, min_rb, trade_start=None, end=None):
     res = run_backtest(
         factory(**params), slice_candles(candles, end), cfg, capital,
@@ -83,7 +98,7 @@ def param_sweep(
 ) -> pd.DataFrame:
     """One row per parameter combination with its metrics (a heatmap-ready tidy table)."""
     rows = []
-    for params in _grid(param_grid):
+    for params in valid_grid(factory, param_grid):
         m = _run(factory, params, candles, cfg, capital, interval, min_rebalance_weight)
         rows.append({**params, **m})
     return pd.DataFrame(rows)
@@ -101,19 +116,20 @@ def walk_forward(
     """
     start = max(df.index[0] for df in candles.values())
     end = max(df.index[-1] for df in candles.values())
+    grid = valid_grid(factory, param_grid)
     rows = []
     for k, (tr_start, te_start, te_end) in enumerate(
         walk_forward_windows(start, end, train_months, test_months)
     ):
         best, best_val = None, float("-inf")
-        for params in _grid(param_grid):
+        for params in grid:
             m = _run(factory, params, candles, cfg, capital, interval, min_rebalance_weight,
                      trade_start=tr_start, end=te_start)
             val = m[select_metric]
             if not math.isnan(val) and val > best_val:
                 best, best_val = params, val
         if best is None:
-            best = _grid(param_grid)[0]
+            best = grid[0]
         m = _run(factory, best, candles, cfg, capital, interval, min_rebalance_weight,
                  trade_start=te_start, end=te_end)
         rows.append({"window": k, "train_start": tr_start, "test_start": te_start,

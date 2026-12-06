@@ -35,6 +35,27 @@ def _ratio(num: float, den: float) -> float:
     return num / den if den and not math.isnan(den) else float("nan")
 
 
+def _post_tax_stats(res: BacktestResult, ppy: float, years: float) -> dict:
+    """Sharpe / max drawdown / Calmar of the equity curve with tax deducted when each sell books it."""
+    eq = res.equity["equity"]
+    t = res.trades
+    if t.empty:
+        tax = pd.Series(0.0, index=eq.index)
+    else:
+        tax = t.groupby("time")["tax"].sum().reindex(eq.index, fill_value=0.0).cumsum()
+    post = eq - tax
+    curve = pd.concat([pd.Series([res.initial_capital]), post.reset_index(drop=True)],
+                      ignore_index=True)
+    rets = curve.pct_change().dropna()
+    sd = float(rets.std(ddof=1)) if len(rets) > 1 else float("nan")
+    sharpe = _ratio(float(rets.mean()), sd) * math.sqrt(ppy) if sd else float("nan")
+    mdd, _ = max_drawdown(curve)
+    final = float(post.iloc[-1])
+    cagr = (final / res.initial_capital) ** (1.0 / years) - 1.0 if final > 0 and years > 0 else float("nan")
+    calmar = _ratio(cagr, abs(mdd)) if mdd < 0 else float("nan")
+    return {"post_tax_sharpe": sharpe, "post_tax_max_drawdown": mdd, "post_tax_calmar": calmar}
+
+
 def compute_metrics(res: BacktestResult, interval: str) -> dict:
     ppy = periods_per_year(interval)
     eq = res.equity["equity"]
@@ -92,4 +113,5 @@ def compute_metrics(res: BacktestResult, interval: str) -> dict:
         "post_tax_total_return": post_final / init - 1.0,
         "post_tax_cagr": (post_final / init) ** (1.0 / post_years) - 1.0
         if post_final > 0 and post_years > 0 else float("nan"),
+        **_post_tax_stats(res, ppy, years),
     }
