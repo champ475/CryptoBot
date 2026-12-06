@@ -1,5 +1,6 @@
 """Command line: ctrader data download|update|validate|list|markets,
-ctrader backtest run|list|sweep|walkforward|verdict|holdout"""
+ctrader backtest run|list|sweep|walkforward|verdict|holdout, ctrader score,
+ctrader paper init|run|once|status|pause|resume|replay"""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from ctrader.backtest.research import (
     regime_report,
     strategy_verdict,
 )
+from ctrader.backtest.scoring import append_scoreboard, score_strategy, scorecard_markdown
 from ctrader.backtest.validation import holdout_cutoff, split_holdout
 from ctrader.config import load_settings
 from ctrader.data import store
@@ -382,6 +384,134 @@ def cmd_backtest_holdout(args, settings, conn) -> int:
                    f"{hstart.date()}..end", 1, result, verdict)
     return 0
 
+def cmd_score(args, settings, conn) -> int:
+    """Score strategies on one 0-100 scale (dev window only). One strategy, or --all."""
+    if not args.all and not args.strategy:
+        raise SystemExit("give --strategy NAME or --all")
+    # equal_weight is a benchmark helper that needs a trimmed common window, so it is not scored
+    names = [n for n in sorted(REGISTRY) if n != "equal_weight"] if args.all else [args.strategy]
+    params = {} if args.all else parse_params(args.params)
+    args.pairs = args.pairs or ",".join(settings.research.universe)
+    cp, bt, rs, sc = settings.costs, settings.backtest, settings.research, settings.scoring
+    when = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    forced = args.basket                      # None = decide per strategy
+    loaded: dict[bool, tuple] = {}
+    cards = []
+    for name in names:
+        cls = REGISTRY[name]
+        basket = cls.multi_asset if forced is None else forced
+        if basket not in loaded:
+            view = argparse.Namespace(**{**vars(args), "basket": basket})
+            loaded[basket] = _load_units(view, settings, conn)[:2]
+        units, bench_c = loaded[basket]
+        card = score_strategy(_factory(name) if not params else (lambda n=name, p=params: get_strategy(n, **p)),
+                              name, params, units, bench_c, cp, bt.initial_capital, args.interval,
+                              bt.min_rebalance_weight, rs, sc, basket)
+        cards.append(card)
+        if not args.no_log:
+            append_scoreboard(settings.scoreboard_path, card, when)
+        if not args.all:
+            md = scorecard_markdown(card, sc)
+            out = _run_dir(settings, "score", name, "all")
+            (out / "scorecard.md").write_text(md, encoding="utf-8")
+            print(md)
+            print(f"Saved {out}")
+    if args.all:
+        print(f"{'Strategy':<20}{'Total':>6}  {'Grade':<10}{'Risk':>5}{'Grow':>5}{'DD':>5}"
+              f"{'Cons':>5}{'Brdt':>5}  {'2x slip':>7}  Gates")
+        for c in sorted(cards, key=lambda c: -c.total):
+            s = c.scores
+            print(f"{c.strategy:<20}{c.total:>6.0f}  {c.grade:<10}{s['risk_adjusted']:>5.0f}"
+                  f"{s['growth']:>5.0f}{s['drawdown']:>5.0f}{s['consistency']:>5.0f}"
+                  f"{s['breadth']:>5.0f}  {c.stress_total:>7.0f}  "
+                  f"{'all pass' if c.gates_ok else 'fail'}")
+    return 0
+
+
+def _paper_app(settings, conn, sync=True):
+    from ctrader.app.paper_app import PaperApp
+    from ctrader.notify.telegram import make_notifier
+
+    sec = settings.secrets
+    return PaperApp(conn, settings, notifier=make_notifier(sec.telegram_bot_token, sec.telegram_chat_id),
+                    sync=sync)
+
+
+def cmd_paper(args, settings, conn) -> int:
+    from ctrader.app import daemon
+    from ctrader.app.commands import CommandHandler
+    from ctrader.app.paper_app import init_run
+    from ctrader.app.paper_store import PaperStore
+    from ctrader.app.replay import replay
+    from ctrader.notify.telegram import make_notifier
+
+    sec = settings.secrets
+    sub = args.paper_cmd
+    if sub == "init":
+        info = init_run(conn, settings, rate=args.rate, reset=args.reset)
+        print(f"Paper account created: INR {info['initial_inr']:,.0f} -> {info['initial_cash']:,.2f} USDT "
+              f"at {info['rate']:.2f} INR/USDT (after modelled conversion costs).")
+        return 0
+    if sub == "replay":
+        return _paper_replay(args, settings, conn, replay)
+    ps = PaperStore(conn, settings.paper.run_id)
+    if not ps.exists():
+        print("No paper run yet. Run `ctrader paper init` first.")
+        return 1
+    if sub in ("pause", "resume"):
+        app = _paper_app(settings, conn, sync=False)
+        print(CommandHandler(app, sec.telegram_chat_id).handle("/" + sub))
+        return 0
+    app = _paper_app(settings, conn, sync=not args.no_sync if sub == "once" else True)
+    if sub == "status":
+        print(app.status_text())
+        print(app.positions_text())
+        for t, lvl, msg in reversed(app.store.recent_log(5)):
+            print(f"  [{lvl}] {pd.Timestamp(t, unit='ms', tz='UTC'):%Y-%m-%d %H:%M} {msg}")
+        return 0
+    if sub == "once":
+        res = app.tick(force=args.force)
+        if res is None:
+            print("Nothing to do: the newest closed bar is already processed (or not due yet).")
+        else:
+            print(f"Processed bar: {len(res.trades)} trade(s), equity {res.equity:,.2f}"
+                  + (f", skipped: {res.skipped}" if res.skipped else ""))
+        return 0
+    if sub == "run":
+        notifier = make_notifier(sec.telegram_bot_token, sec.telegram_chat_id)
+        print("Paper trader running. Ctrl+C to stop. Telegram: "
+              + ("on" if notifier.enabled else "off (no token in .env)"))
+        try:
+            daemon.serve(app, CommandHandler(app, sec.telegram_chat_id), notifier,
+                         settings.paper.poll_s)
+        except KeyboardInterrupt:
+            print("Stopped.")
+        return 0
+    return 1
+
+
+def _paper_replay(args, settings, conn, replay) -> int:
+    """Replay the configured strategy over stored history through the paper Runner and through
+    the backtester; both must produce the same trades (the Phase 4 equivalence check)."""
+    pc, ex = settings.paper, settings.data.exchange
+    candles = {p: store.load_clean_candles(conn, ex, p, pc.interval) for p in pc.pairs}
+    candles = split_holdout(candles, settings.backtest.holdout_months)
+    cut = pd.Timestamp(args.start, tz="UTC") if args.start else None
+    candles = {p: (df[df.index >= cut] if cut is not None else df).iloc[: args.bars or None]
+               for p, df in candles.items()}
+    cap = settings.backtest.initial_capital
+    mrw = settings.backtest.min_rebalance_weight
+    ps, _ = replay(get_strategy(pc.strategy, **pc.params), candles, settings.costs, cap, mrw)
+    bt = run_backtest(get_strategy(pc.strategy, **pc.params), candles, settings.costs, cap, mrw)
+    a = ps.trades()[["pair", "side", "qty", "price", "fee", "tds"]].reset_index(drop=True)
+    b = bt.trades[["pair", "side", "qty", "price", "fee", "tds"]].reset_index(drop=True)
+    same = len(a) == len(b) and (a.empty or ((a[["qty", "price", "fee", "tds"]] - b[["qty", "price", "fee", "tds"]]).abs().max().max() < 1e-9
+                                             and (a[["pair", "side"]] == b[["pair", "side"]]).all().all()))
+    print(f"Replay: {len(a)} paper trades vs {len(b)} backtest trades over "
+          f"{len(next(iter(candles.values())))} bars -> {'IDENTICAL' if same else 'MISMATCH'}")
+    return 0 if same else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ctrader")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -434,6 +564,33 @@ def main(argv: list[str] | None = None) -> int:
             r.add_argument("--test-months", type=int)
             r.add_argument("--select-metric", default="post_tax_sharpe")
         r.set_defaults(func=fn)
+
+    pp = sub.add_parser("paper", help="paper trading: init, run, once, status, pause, resume, replay")
+    psub = pp.add_subparsers(dest="paper_cmd", required=True)
+    pi = psub.add_parser("init", help="create the virtual account (INR converted to USDT)")
+    pi.add_argument("--rate", type=float, help="USDT/INR rate (default: live I-USDT_INR book)")
+    pi.add_argument("--reset", action="store_true", help="WIPE the existing paper run first")
+    po = psub.add_parser("once", help="process the newest closed bar now (if new)")
+    po.add_argument("--no-sync", action="store_true", help="do not download candles first")
+    po.add_argument("--force", action="store_true", help="ignore the bar timing")
+    for name, h in (("run", "run unattended (the daemon)"), ("status", "show account and state"),
+                    ("pause", "stop new orders"), ("resume", "resume (clears a halt)")):
+        psub.add_parser(name, help=h)
+    pr = psub.add_parser("replay", help="paper engine vs backtester on the same history")
+    pr.add_argument("--start", help="first date YYYY-MM-DD")
+    pr.add_argument("--bars", type=int, help="limit the number of bars")
+    pp.set_defaults(func=cmd_paper)
+
+    sc = sub.add_parser("score", help="score strategies on one 0-100 scale (dev window only)")
+    sc.add_argument("--strategy", help="registered strategy name")
+    sc.add_argument("--all", action="store_true", help="score every registered strategy (defaults)")
+    sc.add_argument("--params", nargs="*", help="strategy parameters as key=value")
+    sc.add_argument("--pairs", help="comma-separated pairs (default: the research universe)")
+    sc.add_argument("--interval", default="1d", choices=["1h", "4h", "1d"])
+    sc.add_argument("--basket", action="store_true", default=None,
+                    help="force one basket run (default: automatic from the strategy)")
+    sc.add_argument("--no-log", action="store_true", help="do not append to docs/scoreboard.md")
+    sc.set_defaults(func=cmd_score)
 
     ho = bsub.add_parser("holdout", help="one-shot final check of dev-window survivors on the holdout")
     ho.add_argument("--verdict-file", required=True, help="verdict.json written by `verdict`")

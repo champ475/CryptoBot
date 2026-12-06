@@ -9,6 +9,8 @@ import pandas as pd
 
 class Strategy(ABC):
     name: str = "strategy"
+    # True if the strategy chooses between pairs (rotation) and must be run as one basket.
+    multi_asset: bool = False
 
     def reset(self) -> None:
         """Called by the engine at the start of every run; clear any internal state."""

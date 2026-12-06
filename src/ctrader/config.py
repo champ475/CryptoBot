@@ -67,6 +67,47 @@ class ResearchSettings(BaseModel):
     min_pairs_passing: int = 3
     benchmark_pair: str = "B-BTC_USDT"
     research_log: str = "docs/research_log.md"
+    universe: list[str] = Field(default_factory=lambda: [
+        "B-BTC_USDT", "B-ETH_USDT", "B-BNB_USDT", "B-XRP_USDT", "B-LTC_USDT", "B-ADA_USDT",
+        "B-LINK_USDT", "B-SOL_USDT", "B-DOGE_USDT"])
+
+
+class ScoringSettings(BaseModel):
+    """Weights and scales of the 0-100 strategy score (docs/scoring.md). Weights sum to 1."""
+    w_risk_adjusted: float = 0.30
+    w_growth: float = 0.20
+    w_drawdown: float = 0.20
+    w_consistency: float = 0.15
+    w_breadth: float = 0.15
+    sharpe_scale: float = 0.50       # Sharpe edge over BTC that earns a full 100
+    cagr_scale: float = 0.25         # CAGR edge over BTC that earns a full 100
+    dd_best: float = -0.10           # drawdown at or better than this scores 100
+    dd_worst: float = -0.80          # drawdown at or worse than this scores 0
+    stress_slippage_mult: float = 2.0
+    scoreboard: str = "docs/scoreboard.md"
+
+
+class RiskSettings(BaseModel):
+    """Limits enforced before every paper (later live) order."""
+    max_position_pct: float = 100.0        # largest weight of any one pair
+    max_total_exposure_pct: float = 100.0  # sum of weights
+    daily_loss_limit_pct: float = 5.0      # equity down this much since the UTC day began: no buying
+    max_drawdown_halt_pct: float = 40.0    # drawdown from peak that flattens everything and halts
+    price_sanity_pct: float = 10.0         # skip trading if live price is this far from last close
+
+
+class PaperSettings(BaseModel):
+    run_id: str = "default"
+    strategy: str = "buy_and_hold"
+    params: dict = Field(default_factory=lambda: {"pair": "B-BTC_USDT"})
+    pairs: list[str] = Field(default_factory=lambda: ["B-BTC_USDT"])
+    interval: str = "1d"
+    initial_inr: float = 100000.0
+    usdt_inr_rate: float | None = None     # None: read the live I-USDT_INR book at init
+    run_delay_s: int = 120                 # wait this long after a bar closes before acting
+    heartbeat_grace_s: int = 7200          # alert if a due bar is this late
+    poll_s: int = 30
+    risk: RiskSettings = Field(default_factory=RiskSettings)
 
 
 class Secrets(BaseModel):
@@ -82,6 +123,8 @@ class Settings(BaseModel):
     costs: CostSettings = Field(default_factory=CostSettings)
     backtest: BacktestSettings = Field(default_factory=BacktestSettings)
     research: ResearchSettings = Field(default_factory=ResearchSettings)
+    scoring: ScoringSettings = Field(default_factory=ScoringSettings)
+    paper: PaperSettings = Field(default_factory=PaperSettings)
     secrets: Secrets = Field(default_factory=Secrets, repr=False)
 
     @property
@@ -95,6 +138,10 @@ class Settings(BaseModel):
     @property
     def research_log_path(self) -> Path:
         return _abs(self.research.research_log)
+
+    @property
+    def scoreboard_path(self) -> Path:
+        return _abs(self.scoring.scoreboard)
 
     @property
     def log_dir(self) -> Path:

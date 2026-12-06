@@ -24,6 +24,7 @@ class EqualWeightHold(Strategy):
     """Buy an equal-weight basket once (first call) and never rebalance."""
 
     name = "equal_weight"
+    multi_asset = True
 
     def __init__(self):
         self._done = False

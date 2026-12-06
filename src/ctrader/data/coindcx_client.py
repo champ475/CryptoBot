@@ -13,6 +13,7 @@ log = logging.getLogger(__name__)
 
 CANDLES_URL = "https://public.coindcx.com/market_data/candles"
 MARKETS_URL = "https://api.coindcx.com/exchange/v1/markets_details"
+ORDERBOOK_URL = "https://public.coindcx.com/market_data/orderbook"
 
 
 class ApiError(Exception):
@@ -80,6 +81,15 @@ class CoinDCXClient:
         if isinstance(data, dict):  # error payload with 200 status
             raise ApiError(str(data))
         return sorted(data, key=lambda c: c["time"])
+
+    def get_orderbook(self, pair: str) -> dict:
+        """Live order book as {"bids": [(price, qty), ...] best first, "asks": [...] best first}."""
+        data = self._get(ORDERBOOK_URL, {"pair": pair})
+        if not isinstance(data, dict) or "bids" not in data or "asks" not in data:
+            raise ApiError(f"unexpected orderbook payload for {pair}: {str(data)[:200]}")
+        bids = sorted(((float(p), float(q)) for p, q in data["bids"].items()), reverse=True)
+        asks = sorted((float(p), float(q)) for p, q in data["asks"].items())
+        return {"bids": bids, "asks": asks}
 
     def get_markets_details(self) -> list[dict]:
         data = self._get(MARKETS_URL)

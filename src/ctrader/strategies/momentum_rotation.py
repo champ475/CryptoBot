@@ -22,6 +22,7 @@ class MomentumRotation(Strategy):
     """
 
     name = "momentum_rotation"
+    multi_asset = True
 
     def __init__(self, lookback: int = 60, top_n: int = 2, rebalance: int = 14):
         lookback, top_n, rebalance = int(lookback), int(top_n), int(rebalance)

@@ -24,7 +24,7 @@ class BacktestResult:
     config: dict = field(default_factory=dict)
 
 
-def _check_weights(w: dict[str, float], pairs: set[str]) -> None:
+def check_weights(w: dict[str, float], pairs: set[str]) -> None:
     unknown = set(w) - pairs
     if unknown:
         raise ValueError(f"Strategy returned weights for unknown pairs: {sorted(unknown)}")
@@ -91,7 +91,7 @@ def run_backtest(
         if active and pending:
             bar_open = {p: opens[p][i] for p in pairs if not np.isnan(opens[p][i])}
             mark = {**last_close, **bar_open}
-            _rebalance(pf, t, pending, bar_open, mark, min_rebalance_weight, market_rules)
+            rebalance(pf, t, pending, bar_open, mark, min_rebalance_weight, market_rules)
             for p in bar_open:
                 pending.pop(p, None)  # pairs with no bar stay pending until they trade
         # 2. Mark to market at this bar's close.
@@ -109,7 +109,7 @@ def run_backtest(
             history = {p: candles[p].iloc[: counts[p][i]] for p in pairs if counts[p][i] > 0}
             w = strategy.target_weights(history)
             if w is not None:
-                _check_weights(w, set(pairs))
+                check_weights(w, set(pairs))
                 pending = {p: w.get(p, 0.0) for p in pairs}
             # w is None: keep any still-pending orders, otherwise do nothing
 
@@ -144,7 +144,10 @@ def run_backtest(
     )
 
 
-def _rebalance(pf, t, target, bar_open, mark, min_w, rules) -> None:
+def rebalance(pf, t, target, bar_open, mark, min_w, rules) -> None:
+    """Move the portfolio to `target` weights at `bar_open` prices (sells first, then buys).
+
+    Shared by the backtester and the paper broker so both trade identically."""
     equity = pf.equity(mark)
     if equity <= 0:
         return

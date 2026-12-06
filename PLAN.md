@@ -8,7 +8,7 @@ Background and constraints: `IDEA.md`. Session handoff / how to run: `CLAUDE.md`
 | 1. Foundation + data pipeline | **DONE** (2026-12-06) |
 | 2. Backtester | **DONE** (2026-12-06) |
 | 3. Strategy research | **DONE** (2026-12-06): no strategy passed; holdout untouched |
-| 4. Paper-trading engine | pending |
+| 4. Paper-trading engine | **BUILT** (2026-12-06); the unattended 5-day run and a real Telegram bot still need the owner |
 | 5. Paper evaluation | pending |
 | 6. Live pilot | pending |
 | 7. Optional AI layer | pending |
@@ -107,6 +107,8 @@ Delivered: `strategies/{indicators,ma_cross,donchian,momentum_rotation,vol_targe
 Rules: no strategy results are viewed before criteria exist; no tuning on the holdout; every run is logged.
 
 ## PHASE 4 — Paper-trading engine
+**Status: BUILT 2026-12-06** (details and what is still unverified: `docs/paper_trading.md`). Delivered: `broker/{base,paper,coindcx stub}`, `risk/manager`, `notify/telegram`, `app/{paper_store,runner,paper_app,commands,daemon,replay}`, CLI `ctrader paper ...`, Windows Task Scheduler scripts in `scripts/`, 190 tests. Replay through the paper engine matches the backtester exactly. Still needed from the owner: Telegram bot token, the 5+ day unattended run, and a strategy worth running (placeholder is buy_and_hold BTC).
+
 - `broker/base.py` interface; `PaperBroker` (virtual ₹1,00,000; fills against live ticker/order book with fee, GST, TDS, slippage, latency) and a `CoinDCXBroker` stub.
 - `risk/`: max position %, max total exposure, daily loss limit, drawdown circuit breaker; all enforced before any order.
 - `app/runner.py`: scheduler that wakes at each bar close, runs `ctrader data update`, evaluates the strategy, sends orders through the risk manager to the broker.
