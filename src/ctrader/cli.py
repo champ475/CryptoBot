@@ -1,5 +1,5 @@
 """Command line: ctrader data download|update|validate|list|markets,
-ctrader backtest run|list|sweep|walkforward"""
+ctrader backtest run|list|sweep|walkforward|verdict|holdout"""
 
 from __future__ import annotations
 
@@ -7,22 +7,27 @@ import argparse
 import json
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pandas as pd
 
 from ctrader.backtest import costs
 from ctrader.backtest.benchmarks import run_benchmarks
 from ctrader.backtest.engine import run_backtest
+from ctrader.backtest.metrics import compute_metrics
 from ctrader.backtest.report import write_report
 from ctrader.backtest.research import (
     append_log,
     benchmark_metrics,
+    evaluate_sweep,
+    evaluate_walkforward,
+    holdout_already_run,
+    holdout_verdict,
     parse_grid,
-    select_params,
-    sweep_verdict,
-    walkforward_verdict,
+    regime_report,
+    strategy_verdict,
 )
-from ctrader.backtest.validation import param_sweep, split_holdout, walk_forward
+from ctrader.backtest.validation import holdout_cutoff, split_holdout
 from ctrader.config import load_settings
 from ctrader.data import store
 from ctrader.data.coindcx_client import CoinDCXClient
@@ -159,11 +164,12 @@ def cmd_backtest_run(args, settings, conn) -> int:
     return 0
 
 
-def _research_units(args, settings, conn):
-    """Load development-window candles (holdout always withheld) and split into run units.
+def _load_units(args, settings, conn, include_holdout: bool = False):
+    """Load clean candles for the requested pairs plus the benchmark pair.
 
-    Returns (units, bench_candles) where units is [(label, {pair: candles})]. Single-asset
-    strategies run per pair; --basket runs all pairs together (rotation strategies).
+    Returns (units, bench_candles, holdout_start). The holdout is withheld unless
+    include_holdout (only the final `holdout` command passes True). Single-asset strategies run
+    per pair; --basket runs all pairs together (rotation).
     """
     ex, rs = settings.data.exchange, settings.research
     pairs = _pairs(args, settings)
@@ -172,111 +178,209 @@ def _research_units(args, settings, conn):
     empty = [p for p, df in loaded.items() if df.empty]
     if empty:
         raise SystemExit(f"No stored {args.interval} data for: {', '.join(empty)}")
-    loaded = split_holdout(loaded, settings.backtest.holdout_months, include_holdout=False)
+    cutoff = holdout_cutoff(loaded, settings.backtest.holdout_months)
+    hstart = min(df.index[df.index > cutoff][0] for df in loaded.values()
+                 if (df.index > cutoff).any())
+    loaded = split_holdout(loaded, settings.backtest.holdout_months, include_holdout)
     bench = loaded[rs.benchmark_pair]
-    if args.basket:
-        return [("+".join(pairs), {p: loaded[p] for p in pairs})], bench
-    return [(p, {p: loaded[p]}) for p in pairs], bench
+    if getattr(args, "basket", False):
+        return [("+".join(pairs), {p: loaded[p] for p in pairs})], bench, hstart
+    return [(p, {p: loaded[p]}) for p in pairs], bench, hstart
 
 
 def _factory(name):
     return lambda **params: get_strategy(name, **params)
 
 
-def _period(candles) -> tuple[pd.Timestamp, pd.Timestamp]:
-    return (min(df.index[0] for df in candles.values()),
-            max(df.index[-1] for df in candles.values()))
+def _params_str(params: dict | None) -> str:
+    return ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}"
+                     for k, v in (params or {}).items())
 
 
-def _params_str(row, cols) -> str:
-    return ", ".join(f"{c}={row[c]:g}" if isinstance(row[c], float) else f"{c}={row[c]}"
-                     for c in cols)
+def _sweep_text(res, grid) -> str:
+    sel, bench, sw = res["sel"], res["bench"], res["sweep"]
+    if sel["selected"] is not None:
+        r = sw.loc[sel["selected"]]
+        return (f"selected {_params_str(res['params'])}: Sharpe {r['post_tax_sharpe']:.2f}, "
+                f"DD {r['post_tax_max_drawdown']:.0%}, {int(r['round_trips'])} trips; "
+                f"stability {sel['share']:.0%}; BTC Sharpe {bench['post_tax_sharpe']:.2f}")
+    if sel["best"] is None:
+        return "no valid result"
+    return (f"no stable cell (stability {sel['share']:.0%}); "
+            f"BTC Sharpe {bench['post_tax_sharpe']:.2f}")
 
 
-def cmd_backtest_sweep(args, settings, conn) -> int:
+def _print_sweep(strategy, label, res, grid) -> None:
+    sw = res["sweep"]
+    show = [*grid, "post_tax_sharpe", "inr_post_tax_cagr", "inr_post_tax_calmar",
+            "post_tax_max_drawdown", "round_trips"]
+    print(f"\n== {strategy} on {label}  {res['start'].date()} -> {res['end'].date()}  "
+          f"({len(sw)} valid cells) ==")
+    print(sw[show].sort_values("post_tax_sharpe", ascending=False).head(12)
+          .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    b = res["bench"]
+    print(f"BTC buy&hold: post-tax Sharpe {b['post_tax_sharpe']:.2f}, INR-net Calmar "
+          f"{b['inr_post_tax_calmar']:.2f}, DD {b['post_tax_max_drawdown']:.0%}")
+
+
+def _log_sweep(settings, args, label, res) -> str:
+    verdict = "PASS (sweep criteria)" if res["passed"] else "FAIL: " + "; ".join(res["fails"])
+    append_log(settings.research_log_path, "sweep", args.strategy, label, args.interval,
+               f"{res['start'].date()}..{res['end'].date()}", len(res["sweep"]),
+               _sweep_text(res, None), verdict)
+    return verdict
+
+
+def _log_wf(settings, args, label, res) -> str:
+    st = res["stats"]
+    result = (f"{st['windows']} windows; positive {st['positive_share']:.0%}; median "
+              f"{st['median']:.1%} vs BTC {st['bench_median']:.1%}" if st else "no windows")
+    verdict = "PASS (walk-forward)" if res["passed"] else "FAIL: " + "; ".join(res["fails"])
+    append_log(settings.research_log_path, "walkforward", args.strategy, label, args.interval,
+               f"{res['start'].date()}..{res['end'].date()}", len(res["wf"]), result, verdict)
+    return verdict
+
+
+def _grid_or_exit(args) -> dict:
     grid = parse_grid(args.grid)
     if not grid:
         raise SystemExit("--grid is required, e.g. --grid fast=10,20 slow=50,100")
-    units, bench_c = _research_units(args, settings, conn)
-    rs, cp = settings.research, settings.costs
-    capital, mrw = settings.backtest.initial_capital, settings.backtest.min_rebalance_weight
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    cols = list(grid)
+    return grid
+
+
+def _run_dir(settings, kind, strategy, label):
+    d = settings.reports_dir / (f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{kind}-"
+                                f"{strategy}-{label.replace('+', '_')}")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def cmd_backtest_sweep(args, settings, conn) -> int:
+    grid = _grid_or_exit(args)
+    units, bench_c, _ = _load_units(args, settings, conn)
+    cp, bt = settings.costs, settings.backtest
     for label, candles in units:
-        start, end = _period(candles)
-        sw = param_sweep(_factory(args.strategy), grid, candles, cp, capital, args.interval, mrw)
-        bench = benchmark_metrics(bench_c, rs.benchmark_pair, start, None if args.basket else
-                                  end + pd.Timedelta(seconds=1), cp, capital, args.interval, mrw)
-        sel = select_params(sw, cols, bench["post_tax_sharpe"], rs.stability_min_share)
-        passed, fails = sweep_verdict(sel, sw, bench, rs)
-        out = settings.reports_dir / f"{stamp}-sweep-{args.strategy}-{label.replace('+', '_')}"
-        out.mkdir(parents=True, exist_ok=True)
-        sw.to_csv(out / "sweep.csv", index=False)
-        show = [*cols, "post_tax_sharpe", "post_tax_calmar", "post_tax_max_drawdown",
-                "inr_post_tax_cagr", "inr_post_tax_calmar", "round_trips"]
-        print(f"\n== {args.strategy} on {label}  {start.date()} -> {end.date()}  "
-              f"({len(sw)} valid cells) ==")
-        print(sw[show].sort_values("post_tax_sharpe", ascending=False).head(15)
-              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-        print(f"BTC buy&hold: post-tax Sharpe {bench['post_tax_sharpe']:.2f}, Calmar "
-              f"{bench['inr_post_tax_calmar']:.2f} (INR-net), DD {bench['post_tax_max_drawdown']:.0%}")
-        if sel["selected"] is not None:
-            r = sw.loc[sel["selected"]]
-            result = (f"selected {_params_str(r, cols)}: Sharpe {r['post_tax_sharpe']:.2f}, "
-                      f"DD {r['post_tax_max_drawdown']:.0%}, {int(r['round_trips'])} trips; "
-                      f"stability {sel['share']:.0%}; BTC Sharpe {bench['post_tax_sharpe']:.2f}")
-        else:
-            result = (f"no stable cell (stability {sel['share']:.0%}); "
-                      f"BTC Sharpe {bench['post_tax_sharpe']:.2f}"
-                      if sel["best"] is not None else "no valid result")
-        verdict = "PASS (sweep criteria)" if passed else "FAIL: " + "; ".join(fails)
-        print(f"{result}\n{verdict}\nSaved {out}")
-        append_log(settings.research_log_path, "sweep", args.strategy, label, args.interval,
-                   f"{start.date()}..{end.date()}", len(sw), result, verdict)
+        res = evaluate_sweep(_factory(args.strategy), grid, candles, bench_c, cp,
+                             bt.initial_capital, args.interval, bt.min_rebalance_weight,
+                             settings.research, args.basket)
+        _print_sweep(args.strategy, label, res, grid)
+        out = _run_dir(settings, "sweep", args.strategy, label)
+        res["sweep"].to_csv(out / "sweep.csv", index=False)
+        print(f"{_sweep_text(res, grid)}\n{_log_sweep(settings, args, label, res)}\nSaved {out}")
     return 0
 
 
 def cmd_backtest_walkforward(args, settings, conn) -> int:
-    grid = parse_grid(args.grid)
-    if not grid:
-        raise SystemExit("--grid is required, e.g. --grid fast=10,20 slow=50,100")
-    units, bench_c = _research_units(args, settings, conn)
-    rs, cp = settings.research, settings.costs
-    capital, mrw = settings.backtest.initial_capital, settings.backtest.min_rebalance_weight
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    train = args.train_months or rs.wf_train_months
-    test = args.test_months or rs.wf_test_months
+    grid = _grid_or_exit(args)
+    units, bench_c, _ = _load_units(args, settings, conn)
+    cp, bt, rs = settings.costs, settings.backtest, settings.research
+    train, test = args.train_months or rs.wf_train_months, args.test_months or rs.wf_test_months
     for label, candles in units:
-        start, end = _period(candles)
-        wf = walk_forward(_factory(args.strategy), grid, candles, cp, capital, args.interval,
-                          train, test, args.select_metric, mrw)
-        if wf.empty:
+        res = evaluate_walkforward(_factory(args.strategy), grid, candles, bench_c, cp,
+                                   bt.initial_capital, args.interval, bt.min_rebalance_weight,
+                                   rs, train, test, args.select_metric)
+        verdict = _log_wf(settings, args, label, res)
+        if res["wf"].empty:
             print(f"{label}: not enough history for {train}m train + {test}m test windows")
-            append_log(settings.research_log_path, "walkforward", args.strategy, label,
-                       args.interval, f"{start.date()}..{end.date()}", 0, "no windows",
-                       "FAIL: insufficient history")
             continue
-        bench_rets = [
-            benchmark_metrics(bench_c, rs.benchmark_pair, r.test_start, r.test_end, cp, capital,
-                              args.interval, mrw)["post_tax_total_return"]
-            for r in wf.itertuples()
-        ]
-        passed, fails, stats = walkforward_verdict(wf, bench_rets, rs)
-        out = settings.reports_dir / f"{stamp}-wf-{args.strategy}-{label.replace('+', '_')}"
-        out.mkdir(parents=True, exist_ok=True)
-        wf.assign(params=wf["params"].astype(str), btc_post_tax_return=bench_rets).to_csv(
+        out = _run_dir(settings, "wf", args.strategy, label)
+        res["wf"].assign(params=res["wf"]["params"].astype(str),
+                         btc_post_tax_return=res["bench_rets"]).to_csv(
             out / "walkforward.csv", index=False)
-        show = wf.assign(btc=bench_rets)[["test_start", "params", "post_tax_total_return", "btc"]]
-        print(f"\n== walk-forward {args.strategy} on {label} ({train}m train / {test}m test) ==")
+        show = res["wf"].assign(btc=res["bench_rets"])[
+            ["test_start", "params", "post_tax_total_return", "btc"]]
+        print(f"\n== walk-forward {args.strategy} on {label} ({train}m / {test}m) ==")
         print(show.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-        result = (f"{stats['windows']} windows; positive {stats['positive_share']:.0%}; "
-                  f"median {stats['median']:.1%} vs BTC {stats['bench_median']:.1%}")
-        verdict = "PASS (walk-forward)" if passed else "FAIL: " + "; ".join(fails)
-        print(f"{result}\n{verdict}\nSaved {out}")
-        append_log(settings.research_log_path, "walkforward", args.strategy, label,
-                   args.interval, f"{start.date()}..{end.date()}", len(wf), result, verdict)
+        print(f"{verdict}\nSaved {out}")
     return 0
 
+
+def cmd_backtest_verdict(args, settings, conn) -> int:
+    """Sweep + walk-forward + regime report per unit, then the strategy-level verdict."""
+    grid = _grid_or_exit(args)
+    units, bench_c, _ = _load_units(args, settings, conn)
+    cp, bt, rs = settings.costs, settings.backtest, settings.research
+    train, test = args.train_months or rs.wf_train_months, args.test_months or rs.wf_test_months
+    rows, summary, regime_lines = [], [], []
+    for label, candles in units:
+        sw = evaluate_sweep(_factory(args.strategy), grid, candles, bench_c, cp,
+                            bt.initial_capital, args.interval, bt.min_rebalance_weight, rs,
+                            args.basket)
+        wf = evaluate_walkforward(_factory(args.strategy), grid, candles, bench_c, cp,
+                                  bt.initial_capital, args.interval, bt.min_rebalance_weight, rs,
+                                  train, test)
+        _log_sweep(settings, args, label, sw)
+        _log_wf(settings, args, label, wf)
+        trips = 0
+        if sw["params"] is not None:
+            trips = int(sw["sweep"].loc[sw["sel"]["selected"], "round_trips"])
+            rg = regime_report(_factory(args.strategy), sw["params"], candles, bench_c, cp,
+                               bt.initial_capital, bt.min_rebalance_weight, rs, args.basket)
+            regime_lines.append(f"{label}: {rg['note']} (bear excess {rg['bear_excess']:+.1%}, "
+                                f"other {rg['other_excess']:+.1%})")
+        rows.append({"label": label, "pairs": sorted(candles), "params": sw["params"],
+                     "sweep_passed": sw["passed"], "wf_passed": wf["passed"],
+                     "round_trips": trips, "sweep_fails": sw["fails"], "wf_fails": wf["fails"]})
+        summary.append(f"{label:<12} sweep={'PASS' if sw['passed'] else 'fail'} "
+                       f"wf={'PASS' if wf['passed'] else 'fail'} trips={trips} "
+                       f"params={_params_str(sw['params']) or '-'}"
+                       f" | {'; '.join(sw['fails'] + wf['fails']) or 'ok'}")
+    passed, fails = strategy_verdict(rows, rs, args.basket)
+    verdict = "PASS (dev window)" if passed else "FAIL: " + "; ".join(fails)
+    print(f"\n== {args.strategy}: per-unit results ==")
+    print("\n".join(summary))
+    print("\nRegime (criterion 6):\n" + ("\n".join(regime_lines) or "n/a"))
+    print(f"\nSTRATEGY VERDICT: {verdict}")
+    out = _run_dir(settings, "verdict", args.strategy, "all")
+    (out / "verdict.json").write_text(json.dumps(
+        {"strategy": args.strategy, "interval": args.interval, "basket": args.basket,
+         "grid": grid, "units": rows, "passed": passed, "fails": fails}, indent=2),
+        encoding="utf-8")
+    flagged = [ln for ln in regime_lines if "only in" in ln]
+    append_log(settings.research_log_path, "verdict", args.strategy,
+               f"{len(units)} unit(s)", args.interval, "dev window", 0,
+               f"{sum(r['sweep_passed'] and r['wf_passed'] for r in rows)} unit(s) pass sweep+wf; "
+               f"trips {sum(r['round_trips'] for r in rows)}"
+               + (f"; regime flag: {len(flagged)}" if flagged else ""), verdict)
+    print(f"Saved {out}")
+    return 0
+
+
+def cmd_backtest_holdout(args, settings, conn) -> int:
+    """Final check (criterion 7): run locked parameters ONCE on the withheld months.
+
+    Reads the units that passed the dev window from a verdict.json. Refuses to run a unit twice.
+    """
+    spec = json.loads(Path(args.verdict_file).read_text(encoding="utf-8"))
+    args.strategy, args.interval, args.basket = spec["strategy"], spec["interval"], spec["basket"]
+    args.pairs = ",".join(sorted({p for u in spec["units"] for p in u["pairs"]}))
+    units, bench_c, hstart = _load_units(args, settings, conn, include_holdout=True)
+    cp, bt, rs = settings.costs, settings.backtest, settings.research
+    todo = {u["label"]: u for u in spec["units"] if u["sweep_passed"] and u["wf_passed"]}
+    if not todo:
+        print("No unit passed the development window; nothing to check on the holdout.")
+        return 0
+    for label, candles in units:
+        if label not in todo:
+            continue
+        if holdout_already_run(settings.research_log_path, args.strategy, label):
+            print(f"{label}: holdout already run for {args.strategy}. It is a one-shot check.")
+            continue
+        params = todo[label]["params"]
+        res = run_backtest(get_strategy(args.strategy, **params), candles, cp, bt.initial_capital,
+                           bt.min_rebalance_weight, trade_start=hstart, liquidate_at_end=True)
+        m = compute_metrics(res, args.interval)
+        b = benchmark_metrics(bench_c, rs.benchmark_pair, hstart, None, cp, bt.initial_capital,
+                              args.interval, bt.min_rebalance_weight)
+        ok, fails = holdout_verdict(m, b, rs)
+        verdict = "PASS (holdout)" if ok else "FAIL: " + "; ".join(fails)
+        result = (f"{_params_str(params)}: post-tax return {m['post_tax_total_return']:.1%} "
+                  f"(BTC {b['post_tax_total_return']:.1%}), DD {m['post_tax_max_drawdown']:.0%}, "
+                  f"Sharpe {m['post_tax_sharpe']:.2f} vs {b['post_tax_sharpe']:.2f}")
+        print(f"{label}: {result}\n  {verdict}")
+        append_log(settings.research_log_path, "holdout", args.strategy, label, args.interval,
+                   f"{hstart.date()}..end", 1, result, verdict)
+    return 0
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ctrader")
@@ -315,7 +419,9 @@ def main(argv: list[str] | None = None) -> int:
 
     for name, fn, helptext in [("sweep", cmd_backtest_sweep, "parameter grid on the development window"),
                                ("walkforward", cmd_backtest_walkforward,
-                                "rolling train/test validation on the development window")]:
+                                "rolling train/test validation on the development window"),
+                               ("verdict", cmd_backtest_verdict,
+                                "sweep + walk-forward + regime, then the strategy-level verdict")]:
         r = bsub.add_parser(name, help=helptext)
         r.add_argument("--strategy", required=True)
         r.add_argument("--pairs", help="comma-separated pairs (default: all configured)")
@@ -323,11 +429,15 @@ def main(argv: list[str] | None = None) -> int:
         r.add_argument("--grid", nargs="+", required=True, help="k=v1,v2,... per parameter")
         r.add_argument("--basket", action="store_true",
                        help="run all pairs together (rotation) instead of one run per pair")
-        if name == "walkforward":
+        if name in ("walkforward", "verdict"):
             r.add_argument("--train-months", type=int)
             r.add_argument("--test-months", type=int)
             r.add_argument("--select-metric", default="post_tax_sharpe")
         r.set_defaults(func=fn)
+
+    ho = bsub.add_parser("holdout", help="one-shot final check of dev-window survivors on the holdout")
+    ho.add_argument("--verdict-file", required=True, help="verdict.json written by `verdict`")
+    ho.set_defaults(func=cmd_backtest_holdout)
 
     args = parser.parse_args(argv)
     settings = load_settings()

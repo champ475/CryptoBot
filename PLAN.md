@@ -7,7 +7,7 @@ Background and constraints: `IDEA.md`. Session handoff / how to run: `CLAUDE.md`
 |---|---|
 | 1. Foundation + data pipeline | **DONE** (2026-12-06) |
 | 2. Backtester | **DONE** (2026-12-06) |
-| 3. Strategy research | next |
+| 3. Strategy research | **DONE** (2026-12-06): no strategy passed; holdout untouched |
 | 4. Paper-trading engine | pending |
 | 5. Paper evaluation | pending |
 | 6. Live pilot | pending |
@@ -77,7 +77,13 @@ Delivered: `backtest/{costs,portfolio,engine,metrics,benchmarks,validation,repor
 
 Design notes: engine is pre-tax (fee+GST, slippage, TDS are cash); 30% tax is computed per sell on average-cost gain and reported as post-tax figures (TDS not credited, conservative). Positions are liquidated at the last close so strategies and benchmarks pay exit costs. `split_holdout` withholds the last 12 months by default; `--include-holdout` is for the final check only. Strategies may return `None` to hold. One quote currency per run.
 
-## PHASE 3 — Strategy research (next; start here in a new session)
+## PHASE 3 — Strategy research: DONE (result: none of the 5 strategies passed)
+
+**Result:** see `docs/phase3_results.md`, `docs/research_log.md`, criteria in `docs/criteria.md`. ma_cross, donchian, vol_target_trend, dca_trend and momentum_rotation all failed the development-window criteria (0 of 9 pairs each; rotation 0 of 1 basket). The holdout was never run. Phase 4 (paper trading) has no validated strategy to run; the owner decides next steps (new ideas with declared grids, or build the paper engine anyway for plumbing).
+
+Delivered: `strategies/{indicators,ma_cross,donchian,momentum_rotation,vol_target_trend,dca_trend}.py`, CLI `ctrader backtest sweep|walkforward|verdict|holdout`, `backtest/research.py`, INR<->USDT funding factor (0.975), post-tax Sharpe/Calmar and INR-net metrics, an engine fix (relative float tolerance in `Portfolio.buy`), 142 tests.
+
+### Original plan (kept for reference)
 
 ### Handoff: what Phase 2 gives you (all tested)
 - `run_backtest(strategy, candles, cfg, capital, min_rebalance_weight, trade_start, market_rules, liquidate_at_end)` in `backtest/engine.py` returns a `BacktestResult` (equity, trades, config).

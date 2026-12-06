@@ -6,6 +6,7 @@ Thresholds come from `ResearchSettings` and mirror docs/criteria.md.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pandas as pd
 
 from ctrader.backtest.engine import run_backtest
 from ctrader.backtest.metrics import compute_metrics
-from ctrader.backtest.validation import slice_candles
+from ctrader.backtest.validation import param_sweep, slice_candles, walk_forward
 from ctrader.config import CostSettings, ResearchSettings
 from ctrader.strategies.reference import BuyAndHold
 
@@ -115,9 +116,10 @@ def benchmark_metrics(
 
 
 def sweep_verdict(sel: dict, sweep: pd.DataFrame, bench: dict, rs: ResearchSettings) -> tuple[bool, list[str]]:
-    """Apply per-run criteria (1 drawdown, 2 trades, 4 stability, benchmark Sharpe/Calmar).
+    """Apply per-run criteria (1 drawdown, 4 stability, benchmark Sharpe/Calmar).
 
-    Walk-forward (3), breadth (5, across pairs), regime (6) and holdout (7) are judged elsewhere.
+    Trades (2, summed across pairs), walk-forward (3), breadth (5), regime (6) and holdout (7)
+    are judged elsewhere (`strategy_verdict`, `evaluate_walkforward`, `holdout_verdict`).
     """
     fails = []
     if not sel["stable"]:
@@ -128,8 +130,6 @@ def sweep_verdict(sel: dict, sweep: pd.DataFrame, bench: dict, rs: ResearchSetti
     row = sweep.loc[sel["selected"]]
     if row["post_tax_max_drawdown"] < rs.max_drawdown:
         fails.append(f"drawdown {row['post_tax_max_drawdown']:.0%} < {rs.max_drawdown:.0%}")
-    if row["round_trips"] < rs.min_round_trips:
-        fails.append(f"round trips {int(row['round_trips'])} < {rs.min_round_trips}")
     if not row["post_tax_sharpe"] > bench["post_tax_sharpe"]:
         fails.append(f"post-tax Sharpe {row['post_tax_sharpe']:.2f} <= BTC {bench['post_tax_sharpe']:.2f}")
     bc = bench["inr_post_tax_calmar"]
@@ -164,3 +164,112 @@ def append_log(path: Path, kind: str, strategy: str, pairs: str, interval: str, 
     row = "| " + " | ".join(c.replace("|", "/").replace("\n", " ") for c in cells) + " |\n"
     with path.open("a", encoding="utf-8") as f:
         f.write(row)
+
+
+BEAR_YEARS = (2018, 2022)
+_ONE_S = pd.Timedelta(seconds=1)
+
+
+def period_of(candles: dict[str, pd.DataFrame]) -> tuple[pd.Timestamp, pd.Timestamp]:
+    return (min(df.index[0] for df in candles.values()),
+            max(df.index[-1] for df in candles.values()))
+
+
+def evaluate_sweep(factory: Callable, grid: dict, candles: dict[str, pd.DataFrame],
+                   bench_c: pd.DataFrame, cfg: CostSettings, capital: float, interval: str,
+                   mrw: float, rs: ResearchSettings, basket: bool) -> dict:
+    """Sweep one unit (a pair, or the whole basket) and apply the per-run criteria."""
+    start, end = period_of(candles)
+    sw = param_sweep(factory, grid, candles, cfg, capital, interval, mrw)
+    bench = benchmark_metrics(bench_c, rs.benchmark_pair, start,
+                              None if basket else end + _ONE_S, cfg, capital, interval, mrw)
+    sel = select_params(sw, list(grid), bench["post_tax_sharpe"], rs.stability_min_share)
+    passed, fails = sweep_verdict(sel, sw, bench, rs)
+    return {"sweep": sw, "bench": bench, "sel": sel, "passed": passed, "fails": fails,
+            "start": start, "end": end,
+            "params": None if sel["selected"] is None
+            else {c: sw.loc[sel["selected"], c].item() for c in grid}}
+
+
+def evaluate_walkforward(factory: Callable, grid: dict, candles: dict[str, pd.DataFrame],
+                         bench_c: pd.DataFrame, cfg: CostSettings, capital: float, interval: str,
+                         mrw: float, rs: ResearchSettings, train: int, test: int,
+                         select_metric: str = "post_tax_sharpe") -> dict:
+    start, end = period_of(candles)
+    wf = walk_forward(factory, grid, candles, cfg, capital, interval, train, test,
+                      select_metric, mrw)
+    if wf.empty:
+        return {"wf": wf, "passed": False, "fails": ["insufficient history for windows"],
+                "stats": {}, "bench_rets": [], "start": start, "end": end}
+    bench_rets = [benchmark_metrics(bench_c, rs.benchmark_pair, r.test_start, r.test_end, cfg,
+                                    capital, interval, mrw)["post_tax_total_return"]
+                  for r in wf.itertuples()]
+    passed, fails, stats = walkforward_verdict(wf, bench_rets, rs)
+    return {"wf": wf, "passed": passed, "fails": fails, "stats": stats,
+            "bench_rets": bench_rets, "start": start, "end": end}
+
+
+def yearly_returns(equity: pd.Series, capital: float) -> pd.Series:
+    last = equity.groupby(equity.index.year).last()
+    return last.pct_change().fillna(last.iloc[0] / capital - 1.0)
+
+
+def regime_report(factory: Callable, params: dict, candles: dict[str, pd.DataFrame],
+                  bench_c: pd.DataFrame, cfg: CostSettings, capital: float, mrw: float,
+                  rs: ResearchSettings, basket: bool) -> dict:
+    """Criterion 6: calendar-year pre-tax returns of the chosen parameters vs BTC buy-and-hold,
+    mean excess in bear years (2018, 2022) vs other years; flagged if it only wins in one."""
+    start, end = period_of(candles)
+    strat = run_backtest(factory(**params), candles, cfg, capital, mrw, liquidate_at_end=True)
+    btc = run_backtest(BuyAndHold(rs.benchmark_pair),
+                       slice_candles({rs.benchmark_pair: bench_c}, None if basket else end + _ONE_S),
+                       cfg, capital, mrw, trade_start=start, liquidate_at_end=True)
+    table = pd.DataFrame({"strategy": yearly_returns(strat.equity["equity"], capital),
+                          "btc": yearly_returns(btc.equity["equity"], capital)}).dropna()
+    table["excess"] = table["strategy"] - table["btc"]
+    bear = table[table.index.isin(BEAR_YEARS)]["excess"]
+    other = table[~table.index.isin(BEAR_YEARS)]["excess"]
+    bear_win = bool(len(bear) and bear.mean() > 0)
+    other_win = bool(len(other) and other.mean() > 0)
+    return {"table": table, "bear_excess": float(bear.mean()) if len(bear) else float("nan"),
+            "other_excess": float(other.mean()) if len(other) else float("nan"),
+            "flag": bear_win != other_win,
+            "note": ("beats BTC only in " + ("bear" if bear_win else "non-bear") + " years")
+            if bear_win != other_win else ("beats BTC in both regimes" if bear_win
+                                           else "does not beat BTC in either regime")}
+
+
+def strategy_verdict(units: list[dict], rs: ResearchSettings, basket: bool) -> tuple[bool, list[str]]:
+    """Strategy-level criteria: 2 (round trips summed across units), 5 (breadth), plus every
+    unit-level result (sweep criteria and walk-forward). Each unit dict needs: label,
+    sweep_passed, wf_passed, round_trips (of the selected parameters, 0 if none selected)."""
+    fails = []
+    trips = sum(u["round_trips"] for u in units)
+    if trips < rs.min_round_trips:
+        fails.append(f"round trips {trips} < {rs.min_round_trips} (summed)")
+    passing = [u["label"] for u in units if u["sweep_passed"] and u["wf_passed"]]
+    need = 1 if basket else rs.min_pairs_passing  # a basket is one run over many assets
+    if len(passing) < need:
+        fails.append(f"passes on {len(passing)} {'basket' if basket else 'pairs'}, need {need}")
+    return not fails, fails
+
+
+def holdout_verdict(strat: dict, bench: dict, rs: ResearchSettings) -> tuple[bool, list[str]]:
+    """Criterion 7: beat BTC post-tax (Sharpe and INR-net Calmar) with drawdown within the cap."""
+    fails = []
+    if strat["post_tax_max_drawdown"] < rs.max_drawdown:
+        fails.append(f"drawdown {strat['post_tax_max_drawdown']:.0%} < {rs.max_drawdown:.0%}")
+    if not strat["post_tax_sharpe"] > bench["post_tax_sharpe"]:
+        fails.append(f"post-tax Sharpe {strat['post_tax_sharpe']:.2f} <= BTC {bench['post_tax_sharpe']:.2f}")
+    bc = bench["inr_post_tax_calmar"]
+    if not (strat["inr_post_tax_calmar"] > bc or math.isnan(bc)):
+        fails.append(f"INR-net Calmar {strat['inr_post_tax_calmar']:.2f} <= BTC {bc:.2f}")
+    return not fails, fails
+
+
+def holdout_already_run(path: Path, strategy: str, label: str) -> bool:
+    """True if the log already holds a holdout row for this strategy and unit (once only)."""
+    if not path.exists():
+        return False
+    key = f"| holdout | {strategy} | {label} |"
+    return any(key in ln for ln in path.read_text(encoding="utf-8").splitlines())

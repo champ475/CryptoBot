@@ -84,13 +84,13 @@ def test_select_params_rejects_isolated_spike():
     assert not ok and "stability" in fails[0]
 
 
-def test_sweep_verdict_flags_drawdown_trades_and_benchmark():
+def test_sweep_verdict_flags_drawdown_and_benchmark():
     df = pd.DataFrame([{"a": 1, "post_tax_sharpe": 0.4, "inr_post_tax_calmar": 0.1,
                         "post_tax_max_drawdown": -0.6, "round_trips": 5}])
     sel = {"stable": True, "selected": 0, "share": 1.0, "best": 0}
     ok, fails = sweep_verdict(sel, df, {"post_tax_sharpe": 0.9, "inr_post_tax_calmar": 0.9},
                               ResearchSettings())
-    assert not ok and len(fails) == 4
+    assert not ok and len(fails) == 3  # trips are a strategy-level check
 
 
 def test_walkforward_verdict():
@@ -214,3 +214,90 @@ def test_missing_benchmark_data_exits(conn, settings):
     _fill(conn, "B-ETH_USDT")
     with pytest.raises(SystemExit):
         cmd_backtest_sweep(_args(pairs="B-ETH_USDT"), settings, conn)
+
+
+# ---- strategy-level verdict, regime, holdout ----
+
+def test_strategy_verdict_sums_trips_and_needs_breadth():
+    from ctrader.backtest.research import strategy_verdict
+
+    rs = ResearchSettings()
+    unit = lambda lab, ok, trips: {"label": lab, "sweep_passed": ok, "wf_passed": ok,
+                                   "round_trips": trips}
+    ok, fails = strategy_verdict([unit("A", True, 12), unit("B", True, 10), unit("C", True, 9)],
+                                 rs, basket=False)
+    assert ok and not fails                      # 31 trips summed, 3 pairs pass
+    ok, fails = strategy_verdict([unit("A", True, 12), unit("B", True, 10), unit("C", False, 9)],
+                                 rs, basket=False)
+    assert not ok and any("pairs" in f for f in fails)
+    ok, fails = strategy_verdict([unit("A", True, 5), unit("B", True, 5), unit("C", True, 5)],
+                                 rs, basket=False)
+    assert not ok and "15 < 30" in fails[0]
+    ok, _ = strategy_verdict([unit("A+B+C", True, 40)], rs, basket=True)
+    assert ok                                    # a basket is one run over many assets
+
+
+def test_holdout_verdict():
+    from ctrader.backtest.research import holdout_verdict
+
+    rs = ResearchSettings()
+    bench = {"post_tax_sharpe": 0.5, "inr_post_tax_calmar": 0.4}
+    good = {"post_tax_sharpe": 0.9, "inr_post_tax_calmar": 0.8, "post_tax_max_drawdown": -0.2}
+    assert holdout_verdict(good, bench, rs) == (True, [])
+    ok, fails = holdout_verdict({**good, "post_tax_max_drawdown": -0.7}, bench, rs)
+    assert not ok and "drawdown" in fails[0]
+    ok, fails = holdout_verdict({**good, "post_tax_sharpe": 0.1}, bench, rs)
+    assert not ok and "Sharpe" in fails[0]
+
+
+def test_regime_report_flags_single_regime_wins():
+    from ctrader.backtest.research import regime_report
+
+    idx = pd.date_range("2018-01-01", "2023-12-31", freq="D", tz="UTC", name="open_time")
+    t = np.arange(len(idx))
+    px = pd.Series(100 + 20 * np.sin(t / 150.0) + t * 0.05, index=idx)
+    btc = pd.DataFrame({"open": px, "high": px + 1, "low": px - 1, "close": px, "volume": 1.0})
+    rep = regime_report(lambda **k: SmaTrend(**k), {"n": 20}, {"B-BTC_USDT": btc}, btc, ZERO,
+                        1000.0, 0.01, ResearchSettings(), basket=False)
+    assert set(rep["table"].columns) == {"strategy", "btc", "excess"}
+    assert {2018, 2022} <= set(rep["table"].index)
+    assert isinstance(rep["flag"], bool) and rep["note"]
+
+
+def test_verdict_and_holdout_cli_end_to_end_and_holdout_is_one_shot(filled, settings, capsys):
+    import json
+
+    from ctrader.cli import cmd_backtest_holdout, cmd_backtest_verdict
+
+    settings.research.min_pairs_passing = 1
+    args = _args(train_months=None, test_months=None)
+    assert cmd_backtest_verdict(args, settings, filled) == 0
+    out = capsys.readouterr().out
+    assert "STRATEGY VERDICT" in out and "Regime" in out
+    (vf,) = list(settings.reports_dir.glob("*verdict*/verdict.json"))
+    spec = json.loads(vf.read_text(encoding="utf-8"))
+    assert spec["strategy"] == "test_sma" and len(spec["units"]) == 2
+    assert "| verdict |" in settings.research_log_path.read_text(encoding="utf-8")
+    # force a pass so the holdout path runs, then confirm it only runs once per unit
+    for u in spec["units"]:
+        u["sweep_passed"] = u["wf_passed"] = True
+        u["params"] = {"n": 20}
+    vf.write_text(json.dumps(spec), encoding="utf-8")
+    hargs = argparse.Namespace(verdict_file=str(vf))
+    assert cmd_backtest_holdout(hargs, settings, filled) == 0
+    log = settings.research_log_path.read_text(encoding="utf-8")
+    assert log.count("| holdout |") == 2
+    capsys.readouterr()
+    cmd_backtest_holdout(hargs, settings, filled)
+    assert "one-shot" in capsys.readouterr().out
+    assert settings.research_log_path.read_text(encoding="utf-8").count("| holdout |") == 2
+
+
+def test_dev_commands_never_load_holdout_months(filled, settings, capsys):
+    from ctrader.cli import _load_units
+
+    units, bench, hstart = _load_units(_args(), settings, filled)
+    for _, candles in units:
+        for df in candles.values():
+            assert df.index[-1] < hstart
+    assert bench.index[-1] < hstart

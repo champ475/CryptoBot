@@ -62,3 +62,16 @@ def test_equity_and_trade_frame():
     assert pf.equity({"B-X_USDT": 120}) == pytest.approx(500 + 600)
     df = pf.trades_frame()
     assert list(df.columns)[:3] == ["time", "pair", "side"] and len(df) == 1
+
+
+def test_buy_tolerates_one_float_step_when_cash_is_in_the_millions():
+    from conftest import ZERO
+
+    from ctrader.backtest.portfolio import InsufficientFunds, Portfolio
+
+    cash = 8_383_616.53
+    pf = Portfolio(cash=cash, cfg=ZERO)
+    pf.buy("t", "B-X_USDT", cash / 100.0 * (1 + 2e-16), 100.0)  # total one float step above cash
+    assert pf.cash >= 0.0 and pf.cash < 1e-6
+    with pytest.raises(InsufficientFunds):
+        Portfolio(cash=100.0, cfg=ZERO).buy("t", "B-X_USDT", 1.1, 100.0)

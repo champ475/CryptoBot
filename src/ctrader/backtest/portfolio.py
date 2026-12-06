@@ -66,9 +66,10 @@ class Portfolio:
         notional = qty * price
         fee = costs.fee(notional, quote, self.cfg)
         total = notional + fee
-        if total > self.cash + 1e-9:
+        # tolerance is relative: at millions in cash one float step exceeds an absolute 1e-9
+        if total > self.cash + 1e-9 + 1e-12 * abs(self.cash):
             raise InsufficientFunds(f"need {total:.2f}, have {self.cash:.2f}")
-        self.cash -= total
+        self.cash = max(self.cash - total, 0.0)
         pos = self.positions.setdefault(pair, Position())
         pos.qty += qty
         pos.cost += total
