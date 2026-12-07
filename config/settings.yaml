@@ -84,10 +84,12 @@ scoring:
 # Phase 4 paper trading (ctrader paper ...). The placeholder strategy only proves the plumbing.
 paper:
   run_id: default
-  strategy: buy_and_hold
-  params: {pair: B-BTC_USDT}
-  pairs: [B-BTC_USDT]
-  interval: 1d
+  # Plumbing/analysis run chosen 2026-12-07 (Donchian did NOT pass Phase 3: this is a system test,
+  # not a profit test). 4h bars so buys and sells happen within days.
+  strategy: donchian
+  params: {entry: 20, exit: 10}
+  pairs: [B-BTC_USDT, B-ETH_USDT, B-SOL_USDT]
+  interval: 4h
   initial_inr: 100000
   usdt_inr_rate: null        # null = read the live I-USDT_INR order book at init
   run_delay_s: 120           # seconds after the bar closes before acting (candle must be final)

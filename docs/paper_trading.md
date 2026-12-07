@@ -16,8 +16,18 @@ ctrader paper init [--rate 104.3] [--reset]   # create the virtual account (INR 
 ctrader paper once [--no-sync] [--force]       # process the newest closed bar now (safe to repeat)
 ctrader paper run                              # the unattended daemon (Ctrl+C to stop)
 ctrader paper status | pause | resume
+ctrader paper trades [--last N | --all]         # executed trades
+ctrader paper report                           # analysis + refresh the CSV files below
 ctrader paper replay [--start 2023-01-01] [--bars N]   # paper engine vs backtester on the same history
 ```
+## Seeing and analysing the trades
+All of this is read-only and safe while the daemon runs (the database is in WAL mode).
+- `ctrader paper trades` lists fills; `ctrader paper report` prints the analysis: return vs equal-weight buy-and-hold of the same pairs, max drawdown, round trips (win rate, average/best/worst, holding time), fees/TDS/tax, and observed half-spread vs the modelled 5 bps slippage (the Phase 5 check).
+- The daemon rewrites `reports/paper/<run_id>/` after every processed bar: `trades.csv` (every fill), `round_trips.csv` (entry to exit per position, P&L before and after tax), `equity.csv`, `decisions.csv` (strategy target vs risk-adjusted weights), `log.csv`, `summary.md`. Open them in Excel or pandas any time (times are UTC). If a CSV is open in Excel when the daemon refreshes it, that refresh is skipped and logged; trading is not affected.
+- Telegram: `/trades` (last 10) and `/report`.
+
+Current run (started 2026-12-07): `donchian` entry 20 / exit 10 on 4h bars, BTC/ETH/SOL, INR 1,00,000 virtual. Donchian did **not** pass Phase 3; this run tests the system and produces trades to study, not profit. `paper replay` on this config since 2023: 848 trades, identical to the backtester.
+
 Which strategy and pairs: `paper:` in `config/settings.yaml` (placeholder: `buy_and_hold` BTC, just to prove the plumbing). The strategy, parameters and pairs are saved when you run `init`, so editing the config does not silently change a running account. To switch strategy: `ctrader paper init --reset` (this wipes the paper account and its history).
 
 Risk limits (also in `paper.risk`): max position 100%, max exposure 100%, no buying after a 5% loss in a UTC day, circuit breaker at a 40% drawdown from peak (goes to cash and stays halted until you send `/resume`), and trading is skipped if the live price is more than 10% from the last close.
@@ -26,7 +36,7 @@ Risk limits (also in `paper.risk`): max position 100%, max exposure 100%, no buy
 1. In Telegram open `@BotFather`, send `/newbot`, follow the prompts, copy the token.
 2. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `"chat":{"id": ...}`.
 3. Put both in `.env`: `TELEGRAM_BOT_TOKEN=...` and `TELEGRAM_CHAT_ID=...`. Never commit `.env`.
-4. Commands (only from that chat): `/status /positions /pause /resume /help`.
+4. Commands (only from that chat): `/status /positions /trades /report /pause /resume /help`.
 Without these two values everything still runs; alerts go to the log only.
 
 ## Running unattended on your Windows PC
@@ -40,6 +50,6 @@ powercfg /change standby-timeout-ac 0          # never sleep on power
 ## What is verified, and what is not
 Verified by tests and a live smoke test: fills and costs, the risk rules, atomic saves and crash-safe restart, one trade per bar, pause/halt/resume, heartbeat, command authorisation, and that **replaying history through the paper engine produces exactly the backtester's trades** (checked for ma_cross, donchian and momentum_rotation, with and without costs).
 
-Not yet verified (needs you): a real Telegram bot (no token existed here), the scheduled task on your PC, and the Phase 4 "done when" condition of **5+ days running unattended with no errors**. Start the task, check `ctrader paper status` and the log after a few days, and run `ctrader paper replay` for the same period.
+Verified 2026-12-07: the real Telegram bot (token, chat and delivery), and the scheduled task installed and running on the owner's PC (registered per user, no admin needed). Still open: the Phase 4 "done when" condition of **5+ days running unattended with no errors**. Start the task, check `ctrader paper status` and the log after a few days, and run `ctrader paper replay` for the same period.
 
 Modelling limits to remember: fills use the book mid plus a fixed 5 bps slippage (the observed book spread is stored with each fill, so Phase 5 can compare it with reality); there is no partial-fill or latency model; the equity is in USDT, with an INR estimate at the start rate; and the day boundary for the daily loss limit is UTC.

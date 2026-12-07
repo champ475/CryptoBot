@@ -3,11 +3,11 @@
 Automated spot crypto trading on CoinDCX (India): backtest -> paper trade -> small live pilot. Read `IDEA.md` (why/constraints) and `PLAN.md` (phases, status, verified facts) first.
 
 ## Current state
-Phases 1 (data), 2 (backtester) and 3 (strategy research) are complete. Phase 3 result: none of the 5 strategies passed `docs/criteria.md`; the holdout was never touched (`docs/phase3_results.md`). Next is an owner decision: new strategy ideas (declare grids in `docs/criteria.md` first) or Phase 4 plumbing. Phase 4 (paper-trading engine) and a strategy scoring system are built (`docs/paper_trading.md`, `docs/scoring.md`); the 5-day unattended run, a Telegram bot and a real strategy are still to come. Spec in `PLAN.md`.
+Phases 1 (data), 2 (backtester) and 3 (strategy research) are complete. Phase 3 result: none of the 5 strategies passed `docs/criteria.md`; the holdout was never touched (`docs/phase3_results.md`). Next is an owner decision: new strategy ideas (declare grids in `docs/criteria.md` first) or Phase 4 plumbing. Phase 4 (paper-trading engine) and a strategy scoring system are built (`docs/paper_trading.md`, `docs/scoring.md`); Telegram bot verified; the paper daemon runs as the `CtraderPaper` scheduled task since 2026-12-07 (donchian 4h BTC/ETH/SOL as a system test, not a passing strategy). Trades/analysis: `ctrader paper trades|report`, CSVs in `reports/paper/default/`. Still to come: the 5-day unattended check and a real strategy. Spec in `PLAN.md`.
 
 ## Setup and commands (Windows, PowerShell or Git Bash)
 ```
-.venv\Scripts\python -m pytest -q          # tests (190 pass)
+.venv\Scripts\python -m pytest -q          # tests (195 pass)
 .venv\Scripts\ruff check src tests         # lint
 .venv\Scripts\ctrader data update          # fetch new closed candles for all configured pairs
 .venv\Scripts\ctrader data validate        # gap / OHLC checks (1h/4h gaps are known and expected)
@@ -16,7 +16,7 @@ Phases 1 (data), 2 (backtester) and 3 (strategy research) are complete. Phase 3 
 .venv\Scripts\ctrader backtest list         # available strategies
 .venv\Scripts\ctrader backtest sweep|walkforward|verdict --strategy X --grid k=a,b ...   # dev window only, logs to docs/research_log.md
 .venv\Scripts\ctrader score --strategy X | --all   # 0-100 score vs BTC buy-and-hold, adds to docs/scoreboard.md
-.venv\Scripts\ctrader paper init|once|run|status|pause|resume|replay   # Phase 4 paper trading
+.venv\Scripts\ctrader paper init|once|run|status|trades|report|pause|resume|replay   # Phase 4 paper trading
 .venv\Scripts\ctrader backtest holdout --verdict-file reports/<run>/verdict.json   # one-shot final check, survivors only
 ```
 If `.venv` is missing: `py -3.11 -m venv .venv` then `.venv\Scripts\python -m pip install -e ".[dev]"`. The SQLite DB (`data/ctrader.db`) is gitignored; rebuild with `ctrader data download`.
@@ -35,7 +35,7 @@ If `.venv` is missing: `py -3.11 -m venv .venv` then `.venv\Scripts\python -m pi
 ## Layout
 `src/ctrader/{config,db,logging_setup,cli}.py`, `src/ctrader/data/{coindcx_client,downloader,store,validate}.py`, `config/settings.yaml`, `tests/`.
 `src/ctrader/backtest/{costs,portfolio,engine,metrics,benchmarks,validation,report,research}.py`, `src/ctrader/strategies/{base,reference,indicators,ma_cross,donchian,momentum_rotation,vol_target_trend,dca_trend}.py`.
-`src/ctrader/{broker,risk,notify,app}/` (paper broker, risk manager, Telegram, runner/daemon/store/replay), `scripts/` (Windows task).
+`src/ctrader/{broker,risk,notify,app}/` (paper broker, risk manager, Telegram, runner/daemon/store/replay/paper_report), `scripts/` (Windows task).
 Planned: live `CoinDCXBroker` (Phase 6).
 
 ## Owner

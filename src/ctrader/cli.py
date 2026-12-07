@@ -1,6 +1,6 @@
 """Command line: ctrader data download|update|validate|list|markets,
 ctrader backtest run|list|sweep|walkforward|verdict|holdout, ctrader score,
-ctrader paper init|run|once|status|pause|resume|replay"""
+ctrader paper init|run|once|status|trades|report|pause|resume|replay"""
 
 from __future__ import annotations
 
@@ -462,15 +462,29 @@ def cmd_paper(args, settings, conn) -> int:
         app = _paper_app(settings, conn, sync=False)
         print(CommandHandler(app, sec.telegram_chat_id).handle("/" + sub))
         return 0
-    app = _paper_app(settings, conn, sync=not args.no_sync if sub == "once" else True)
+    app = _paper_app(settings, conn, sync=not args.no_sync if sub == "once" else sub == "run")
     if sub == "status":
         print(app.status_text())
         print(app.positions_text())
         for t, lvl, msg in reversed(app.store.recent_log(5)):
             print(f"  [{lvl}] {pd.Timestamp(t, unit='ms', tz='UTC'):%Y-%m-%d %H:%M} {msg}")
         return 0
+    if sub == "trades":
+        from ctrader.app.paper_report import trades_table
+        print(trades_table(app.store, None if args.all else args.last))
+        return 0
+    if sub == "report":
+        from ctrader.app.paper_report import summary, summary_text
+        print(summary_text(summary(app.store, conn, settings.data.exchange,
+                                   settings.costs.slippage_bps)))
+        out = app.export_reports()
+        print()
+        print(f"Files written to {out}")
+        return 0
     if sub == "once":
         res = app.tick(force=args.force)
+        if res is not None:
+            app.export_reports()
         if res is None:
             print("Nothing to do: the newest closed bar is already processed (or not due yet).")
         else:
@@ -499,6 +513,9 @@ def _paper_replay(args, settings, conn, replay) -> int:
     cut = pd.Timestamp(args.start, tz="UTC") if args.start else None
     candles = {p: (df[df.index >= cut] if cut is not None else df).iloc[: args.bars or None]
                for p, df in candles.items()}
+    if len(candles) > 1:  # known 1h/4h gaps differ per pair: compare on the shared bars only
+        common = sorted(set.intersection(*(set(df.index) for df in candles.values())))
+        candles = {p: df.loc[common] for p, df in candles.items()}
     cap = settings.backtest.initial_capital
     mrw = settings.backtest.min_rebalance_weight
     ps, _ = replay(get_strategy(pc.strategy, **pc.params), candles, settings.costs, cap, mrw)
@@ -565,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
             r.add_argument("--select-metric", default="post_tax_sharpe")
         r.set_defaults(func=fn)
 
-    pp = sub.add_parser("paper", help="paper trading: init, run, once, status, pause, resume, replay")
+    pp = sub.add_parser("paper", help="paper trading: init, run, once, status, trades, report, pause, resume, replay")
     psub = pp.add_subparsers(dest="paper_cmd", required=True)
     pi = psub.add_parser("init", help="create the virtual account (INR converted to USDT)")
     pi.add_argument("--rate", type=float, help="USDT/INR rate (default: live I-USDT_INR book)")
@@ -576,6 +593,10 @@ def main(argv: list[str] | None = None) -> int:
     for name, h in (("run", "run unattended (the daemon)"), ("status", "show account and state"),
                     ("pause", "stop new orders"), ("resume", "resume (clears a halt)")):
         psub.add_parser(name, help=h)
+    pt = psub.add_parser("trades", help="list executed paper trades")
+    pt.add_argument("--last", type=int, default=20, help="show the newest N (default 20)")
+    pt.add_argument("--all", action="store_true", help="show every trade")
+    psub.add_parser("report", help="analyse the run and write CSVs to reports/paper/<run_id>/")
     pr = psub.add_parser("replay", help="paper engine vs backtester on the same history")
     pr.add_argument("--start", help="first date YYYY-MM-DD")
     pr.add_argument("--bars", type=int, help="limit the number of bars")

@@ -107,7 +107,7 @@ Delivered: `strategies/{indicators,ma_cross,donchian,momentum_rotation,vol_targe
 Rules: no strategy results are viewed before criteria exist; no tuning on the holdout; every run is logged.
 
 ## PHASE 4 — Paper-trading engine
-**Status: BUILT 2026-12-06** (details and what is still unverified: `docs/paper_trading.md`). Delivered: `broker/{base,paper,coindcx stub}`, `risk/manager`, `notify/telegram`, `app/{paper_store,runner,paper_app,commands,daemon,replay}`, CLI `ctrader paper ...`, Windows Task Scheduler scripts in `scripts/`, 190 tests. Replay through the paper engine matches the backtester exactly. Still needed from the owner: Telegram bot token, the 5+ day unattended run, and a strategy worth running (placeholder is buy_and_hold BTC).
+**Status: BUILT 2026-12-06** (details and what is still unverified: `docs/paper_trading.md`). Delivered: `broker/{base,paper,coindcx stub}`, `risk/manager`, `notify/telegram`, `app/{paper_store,runner,paper_app,commands,daemon,replay}`, CLI `ctrader paper ...`, Windows Task Scheduler scripts in `scripts/`, 190 tests. Replay through the paper engine matches the backtester exactly. 2026-12-07: Telegram bot verified; paper run started as the `CtraderPaper` task (donchian 20/10, 4h, BTC/ETH/SOL; a system test, not a passing strategy); trade views/exports added (`paper trades|report`, `reports/paper/default/`). Still needed: the 5+ day unattended run (check on or after 2026-12-12) and a strategy worth running.
 
 - `broker/base.py` interface; `PaperBroker` (virtual ₹1,00,000; fills against live ticker/order book with fee, GST, TDS, slippage, latency) and a `CoinDCXBroker` stub.
 - `risk/`: max position %, max total exposure, daily loss limit, drawdown circuit breaker; all enforced before any order.

@@ -15,12 +15,15 @@ def serve(app, handler, notifier, poll_s: int = 30, sleep: Callable[[float], Non
     offset = None
     loops = 0
     notifier.send(f"Paper trader started: {app.meta['strategy']} on {', '.join(app.pairs)}.")
+    _export(app)
     while not stop() and (max_loops is None or loops < max_loops):
         loops += 1
         try:
             res = app.tick()
-            if res is not None and res.skipped is None and not res.trades:
-                log.info("bar processed, no trades (equity %.2f)", res.equity)
+            if res is not None:
+                if res.skipped is None and not res.trades:
+                    log.info("bar processed, no trades (equity %.2f)", res.equity)
+                _export(app)
         except Exception as exc:
             msg = f"tick failed: {type(exc).__name__}: {exc}"
             log.exception(msg)
@@ -37,3 +40,12 @@ def serve(app, handler, notifier, poll_s: int = 30, sleep: Callable[[float], Non
             log.exception("housekeeping failed")
         sleep(poll_s)
     return loops
+
+
+def _export(app) -> None:
+    """Keep reports/paper/<run_id>/ current. A failure (e.g. a CSV open in Excel) only logs."""
+    try:
+        if hasattr(app, "export_reports"):
+            app.export_reports()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("report export failed: %s: %s", type(exc).__name__, exc)

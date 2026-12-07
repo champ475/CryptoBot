@@ -170,7 +170,7 @@ class PaperApp:
             f"({self.interval})"),
             (f"State: {'HALTED (' + str(st.get('halt_reason')) + ')' if st.get('halted') else 'running'}"
             f"{', PAUSED' if st.get('paused') else ''}"),
-            f"Last bar processed: {pd.Timestamp(done, unit='ms', tz='UTC'):%Y-%m-%d} UTC"
+            f"Last bar processed: {pd.Timestamp(done, unit='ms', tz='UTC'):%Y-%m-%d %H:%M} UTC (bar open)"
             if done else "Last bar processed: none yet",
             (f"Equity: {equity:,.2f} USDT (started {m['initial_cash']:,.2f}, "
             f"{equity / m['initial_cash'] - 1:+.2%}); cash {acct['cash']:,.2f}"),
@@ -179,6 +179,15 @@ class PaperApp:
             f"Trades so far: {len(st.trades())}; peak equity {st.get('peak', equity):,.2f}",
         ]
         return "\n".join(lines)
+
+    def report_dir(self):
+        return self.settings.reports_dir / "paper" / self.store.run_id
+
+    def export_reports(self):
+        """Refresh the CSV/Markdown files in reports/paper/<run_id>/ (read-only on the DB)."""
+        from ctrader.app.paper_report import export
+        return export(self.store, self.conn, self.report_dir(), self.settings.data.exchange,
+                      self.settings.costs.slippage_bps)
 
     def positions_text(self) -> str:
         pos = self.broker.snapshot()["positions"]

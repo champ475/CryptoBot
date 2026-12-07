@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 log = logging.getLogger(__name__)
-HELP = "/status  /positions  /pause  /resume  /help"
+HELP = "/status  /positions  /trades  /report  /pause  /resume  /help"
 
 
 class CommandHandler:
@@ -19,6 +19,13 @@ class CommandHandler:
             return self.app.status_text()
         if cmd == "/positions":
             return self.app.positions_text()
+        if cmd == "/trades":
+            from ctrader.app.paper_report import trades_short
+            return trades_short(st, 10)
+        if cmd == "/report":
+            from ctrader.app.paper_report import summary, summary_text
+            s = self.app.settings
+            return summary_text(summary(st, self.app.conn, s.data.exchange, s.costs.slippage_bps))
         if cmd == "/pause":
             st.set("paused", True)
             st.log("INFO", "paused by owner")
