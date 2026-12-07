@@ -448,7 +448,9 @@ def cmd_paper(args, settings, conn) -> int:
     sec = settings.secrets
     sub = args.paper_cmd
     if sub == "init":
-        info = init_run(conn, settings, rate=args.rate, reset=args.reset)
+        info = init_run(conn, settings, rate=args.rate, reset=args.reset, discard=args.discard)
+        if info["archived_as"]:
+            print(f"Previous run archived as {info['archived_as']!r} (still visible in the dashboard).")
         print(f"Paper account created: INR {info['initial_inr']:,.0f} -> {info['initial_cash']:,.2f} USDT "
               f"at {info['rate']:.2f} INR/USDT (after modelled conversion costs).")
         return 0
@@ -529,6 +531,14 @@ def _paper_replay(args, settings, conn, replay) -> int:
     return 0 if same else 2
 
 
+def cmd_dashboard(args, settings, conn) -> int:
+    from ctrader.dashboard.server import serve
+
+    conn.close()  # the server opens its own read-only connections per request
+    serve(settings, args.host, args.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ctrader")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -586,7 +596,10 @@ def main(argv: list[str] | None = None) -> int:
     psub = pp.add_subparsers(dest="paper_cmd", required=True)
     pi = psub.add_parser("init", help="create the virtual account (INR converted to USDT)")
     pi.add_argument("--rate", type=float, help="USDT/INR rate (default: live I-USDT_INR book)")
-    pi.add_argument("--reset", action="store_true", help="WIPE the existing paper run first")
+    pi.add_argument("--reset", action="store_true",
+                    help="archive the existing paper run and start a new one")
+    pi.add_argument("--discard", action="store_true",
+                    help="with --reset: DELETE the old run instead of archiving it")
     po = psub.add_parser("once", help="process the newest closed bar now (if new)")
     po.add_argument("--no-sync", action="store_true", help="do not download candles first")
     po.add_argument("--force", action="store_true", help="ignore the bar timing")
@@ -616,6 +629,12 @@ def main(argv: list[str] | None = None) -> int:
     ho = bsub.add_parser("holdout", help="one-shot final check of dev-window survivors on the holdout")
     ho.add_argument("--verdict-file", required=True, help="verdict.json written by `verdict`")
     ho.set_defaults(func=cmd_backtest_holdout)
+
+    db = sub.add_parser("dashboard", help="local web dashboard (read-only) for paper runs")
+    db.add_argument("--port", type=int, default=8050)
+    db.add_argument("--host", default="127.0.0.1",
+                    help="bind address (default: this PC only)")
+    db.set_defaults(func=cmd_dashboard)
 
     args = parser.parse_args(argv)
     settings = load_settings()

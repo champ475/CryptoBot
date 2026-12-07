@@ -32,6 +32,7 @@ def serve(app, handler, notifier, poll_s: int = 30, sleep: Callable[[float], Non
                 app.store.set("last_error", msg)
                 notifier.send("ERROR " + msg)
         try:
+            app.store.set("daemon_seen_ms", int(time.time() * 1000))  # for the dashboard
             hb = app.heartbeat_message()
             if hb:
                 notifier.send(hb)

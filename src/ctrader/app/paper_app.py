@@ -46,14 +46,21 @@ class BookPrices:
 
 
 def init_run(conn: sqlite3.Connection, settings: Settings, rate: float | None = None,
-             client: CoinDCXClient | None = None, reset: bool = False) -> dict:
-    """Create the paper account: INR converted to USDT with the modelled funding costs."""
+             client: CoinDCXClient | None = None, reset: bool = False,
+             discard: bool = False) -> dict:
+    """Create the paper account: INR converted to USDT with the modelled funding costs.
+    With reset, the existing run is archived (kept for the dashboard's history) unless discard."""
     pc = settings.paper
     ps = PaperStore(conn, pc.run_id)
+    archived = None
     if ps.exists():
         if not reset:
-            raise FileExistsError(f"Paper run {pc.run_id!r} already exists; use --reset to wipe it.")
-        ps.reset()
+            raise FileExistsError(f"Paper run {pc.run_id!r} already exists; use --reset to "
+                                  "archive it and start a new one.")
+        if discard:
+            ps.reset()
+        else:
+            archived = ps.archive()
     if pc.strategy not in __import__("ctrader.strategies", fromlist=["REGISTRY"]).REGISTRY:
         raise KeyError(f"Unknown strategy {pc.strategy!r}")
     get_strategy(pc.strategy, **pc.params)  # fail now, not on the first bar
@@ -67,7 +74,8 @@ def init_run(conn: sqlite3.Connection, settings: Settings, rate: float | None = 
     ps.set("peak", initial_cash, commit=False)
     ps.set("paused", False)
     ps.log("INFO", f"init: INR {pc.initial_inr:,.0f} -> {initial_cash:,.2f} USDT at {rate:.2f}")
-    return {"initial_inr": pc.initial_inr, "initial_cash": initial_cash, "rate": rate}
+    return {"initial_inr": pc.initial_inr, "initial_cash": initial_cash, "rate": rate,
+            "archived_as": archived}
 
 
 class PaperApp:

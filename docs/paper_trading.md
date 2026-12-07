@@ -12,7 +12,7 @@ A virtual account that trades like the real thing: real closed candles, real liv
 
 ## Commands
 ```
-ctrader paper init [--rate 104.3] [--reset]   # create the virtual account (INR -> USDT with funding costs)
+ctrader paper init [--rate 104.3] [--reset [--discard]]   # create the account; --reset archives the old run
 ctrader paper once [--no-sync] [--force]       # process the newest closed bar now (safe to repeat)
 ctrader paper run                              # the unattended daemon (Ctrl+C to stop)
 ctrader paper status | pause | resume
@@ -20,6 +20,14 @@ ctrader paper trades [--last N | --all]         # executed trades
 ctrader paper report                           # analysis + refresh the CSV files below
 ctrader paper replay [--start 2023-01-01] [--bars N]   # paper engine vs backtester on the same history
 ```
+## Dashboard
+`ctrader dashboard` then open http://127.0.0.1:8050 (this PC only; `--port` to change). Read-only, refreshes every 15 s, light/dark.
+- **Dashboard:** current value at live order-book prices (and the INR estimate), total / 24h / realised / unrealised P&L, cash, max drawdown, buy-and-hold of the same pairs; portfolio-value chart against buy-and-hold (1D/1W/1M/All, hover for details, table view); allocation; strategy-run card (params, last bar, next decision, risk limits); recent orders.
+- **Holdings:** qty, average cost (incl. fees), LTP, value, P&L, net and 24h change, weight. **Orders:** every fill with fees, TDS, spread, realised P&L, tax; filter by pair/side; CSV download. **Round trips**, **Activity** (strategy target vs risk-adjusted weights per bar, run log) and **Runs history**.
+- The header shows the run status (running / paused / halted) and whether the trader daemon is alive (it writes a heartbeat every loop; "offline" after 3 minutes without one).
+- Run history: `ctrader paper init --reset` now **archives** the current run as `default@<start time>` instead of deleting it, so every past run stays in the dashboard. `--reset --discard` deletes it instead.
+- Pause/resume stay in Telegram or the CLI; the dashboard cannot change anything.
+
 ## Seeing and analysing the trades
 All of this is read-only and safe while the daemon runs (the database is in WAL mode).
 - `ctrader paper trades` lists fills; `ctrader paper report` prints the analysis: return vs equal-weight buy-and-hold of the same pairs, max drawdown, round trips (win rate, average/best/worst, holding time), fees/TDS/tax, and observed half-spread vs the modelled 5 bps slippage (the Phase 5 check).
@@ -28,7 +36,7 @@ All of this is read-only and safe while the daemon runs (the database is in WAL 
 
 Current run (started 2026-12-07): `donchian` entry 20 / exit 10 on 4h bars, BTC/ETH/SOL, INR 1,00,000 virtual. Donchian did **not** pass Phase 3; this run tests the system and produces trades to study, not profit. `paper replay` on this config since 2023: 848 trades, identical to the backtester.
 
-Which strategy and pairs: `paper:` in `config/settings.yaml` (placeholder: `buy_and_hold` BTC, just to prove the plumbing). The strategy, parameters and pairs are saved when you run `init`, so editing the config does not silently change a running account. To switch strategy: `ctrader paper init --reset` (this wipes the paper account and its history).
+Which strategy and pairs: `paper:` in `config/settings.yaml` (placeholder: `buy_and_hold` BTC, just to prove the plumbing). The strategy, parameters and pairs are saved when you run `init`, so editing the config does not silently change a running account. To switch strategy: `ctrader paper init --reset` (the old run is archived and stays visible in the dashboard's Runs history).
 
 Risk limits (also in `paper.risk`): max position 100%, max exposure 100%, no buying after a 5% loss in a UTC day, circuit breaker at a 40% drawdown from peak (goes to cash and stays halted until you send `/resume`), and trading is skipped if the live price is more than 10% from the last close.
 

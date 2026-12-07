@@ -36,9 +36,27 @@ class PaperStore:
              interval, initial_inr, initial_cash, rate, json.dumps(account)))
         self.conn.commit()
 
+    TABLES = ("paper_runs", "paper_trades", "paper_decisions", "paper_equity", "paper_state",
+              "paper_log")
+
+    def archive(self) -> str:
+        """Keep this run's full history under a new id `<run_id>@<created UTC>` and free the
+        active id for a fresh run. Nothing is deleted."""
+        created = pd.Timestamp(self.meta()["created_at"], unit="ms", tz="UTC")
+        new_id = f"{self.run_id}@{created:%Y%m%d-%H%M%S}"
+        n = 1
+        while self.conn.execute("SELECT 1 FROM paper_runs WHERE run_id=?", (new_id,)).fetchone():
+            n += 1
+            new_id = f"{self.run_id}@{created:%Y%m%d-%H%M%S}-{n}"
+        with self.conn:
+            for t in self.TABLES:
+                self.conn.execute(f"UPDATE {t} SET run_id=? WHERE run_id=?", (new_id, self.run_id))
+            self.conn.execute("INSERT OR REPLACE INTO paper_state (run_id, key, value) "
+                              "VALUES (?, 'archived_at', ?)", (new_id, int(time.time() * 1000)))
+        return new_id
+
     def reset(self) -> None:
-        for t in ("paper_runs", "paper_trades", "paper_decisions", "paper_equity", "paper_state",
-                  "paper_log"):
+        for t in self.TABLES:
             self.conn.execute(f"DELETE FROM {t} WHERE run_id=?", (self.run_id,))
         self.conn.commit()
 
