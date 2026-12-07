@@ -89,6 +89,9 @@ def make_handler(settings: Settings, db_path, price_fn):
                         except LookupError:
                             return self._json({"error": f"no run {run_id!r}"}, 404)
                 return self._json({"error": "not found"}, 404)
+            except ConnectionError:   # the browser closed the tab mid-response: not an error
+                log.debug("dashboard client disconnected")
+                return None
             except Exception as exc:
                 log.exception("dashboard request failed")
                 return self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)

@@ -98,6 +98,9 @@ class Runner:
         ctx = RiskContext(equity, peak, day_start, weights_now, halted)
         decision = self.risk.adjust(target, ctx)
         msgs: list[str] = []
+        notes = [f"strategy: {n}" for n in getattr(self.strategy, "notes", [])]
+        for n in notes:
+            log.info(n)
         if decision.halt and not halted:
             state["halted"] = True
             state["halt_reason"] = decision.reasons[0] if decision.reasons else "halt"
@@ -108,4 +111,5 @@ class Runner:
             trades = self.broker.rebalance(now, decision.weights, prices, self.min_w, self.rules)
         for r in decision.reasons:
             log.info("risk: %s", r)
-        return finish(target, decision.weights, decision.reasons, trades, None, msgs)
+        # strategy notes are saved with the decision: why it bought, sold or skipped
+        return finish(target, decision.weights, notes + decision.reasons, trades, None, msgs)

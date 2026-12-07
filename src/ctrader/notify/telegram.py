@@ -37,6 +37,7 @@ class TelegramNotifier:
         return r.json()
 
     def send(self, text: str) -> bool:
+        log.info("[alert] %s", text)  # keep a file record of every alert, delivered or not
         try:
             self._call("sendMessage", chat_id=self.chat_id, text=text[:4000])
             return True

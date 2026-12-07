@@ -84,17 +84,20 @@ scoring:
 # Phase 4 paper trading (ctrader paper ...). The placeholder strategy only proves the plumbing.
 paper:
   run_id: default
-  # Plumbing/analysis run chosen 2026-12-07 (Donchian did NOT pass Phase 3: this is a system test,
-  # not a profit test). 4h bars so buys and sells happen within days.
-  strategy: donchian
-  params: {entry: 20, exit: 10}
+  # 1-minute forward test chosen by the owner 2026-12-07 (rules: docs/criteria.md, "1-minute paper
+  # forward test"). No backtest exists for 1m: this run is the test. The cost gate only enters when
+  # the after-tax profit at the target beats the trading cost, so expect few trades.
+  strategy: trend_pullback
+  params: {trend: 200, rsi_buy: 35, swing: 240, candles: 1, cost_pct: 0.50, tax_pct: 30,
+           min_edge: 1.0, min_rr: 1.5, btc_filter: 1, btc_sma: 200}
   pairs: [B-BTC_USDT, B-ETH_USDT, B-SOL_USDT]
-  interval: 4h
+  interval: 1m
+  live_window: 1000          # newest 1000 closed 1m candles per pair, fetched live (no backfill)
   initial_inr: 100000
   usdt_inr_rate: null        # null = read the live I-USDT_INR order book at init
-  run_delay_s: 120           # seconds after the bar closes before acting (candle must be final)
-  heartbeat_grace_s: 7200    # alert if the expected bar is this late
-  poll_s: 30
+  run_delay_s: 3             # seconds after the bar closes before acting (candle must be final)
+  heartbeat_grace_s: 300     # alert if the expected bar is this late
+  poll_s: 5
   risk:
     max_position_pct: 100
     max_total_exposure_pct: 100

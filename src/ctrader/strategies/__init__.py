@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from ctrader.strategies.base import Strategy
+from ctrader.strategies.candle_reversal import CandleReversal
+from ctrader.strategies.confluence import Confluence
 from ctrader.strategies.dca_trend import DcaTrend
 from ctrader.strategies.donchian import Donchian
 from ctrader.strategies.ma_cross import MaCross
 from ctrader.strategies.momentum_rotation import MomentumRotation
 from ctrader.strategies.reference import BuyAndHold, EqualWeightHold
+from ctrader.strategies.squeeze_breakout import SqueezeBreakout
+from ctrader.strategies.trend_pullback import TrendPullback
 from ctrader.strategies.vol_target_trend import VolTargetTrend
 
 REGISTRY: dict[str, type[Strategy]] = {
@@ -18,6 +22,10 @@ REGISTRY: dict[str, type[Strategy]] = {
     MomentumRotation.name: MomentumRotation,
     DcaTrend.name: DcaTrend,
     VolTargetTrend.name: VolTargetTrend,
+    TrendPullback.name: TrendPullback,
+    CandleReversal.name: CandleReversal,
+    SqueezeBreakout.name: SqueezeBreakout,
+    Confluence.name: Confluence,
 }
 
 

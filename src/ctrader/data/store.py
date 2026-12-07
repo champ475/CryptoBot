@@ -50,14 +50,14 @@ def last_open_time(conn: sqlite3.Connection, exchange: str, pair: str, interval:
 
 
 def load_candles(
-    conn: sqlite3.Connection, exchange: str, pair: str, interval: str
+    conn: sqlite3.Connection, exchange: str, pair: str, interval: str, since_ms: int | None = None
 ) -> pd.DataFrame:
-    """Load candles as a DataFrame indexed by UTC open time."""
+    """Load candles as a DataFrame indexed by UTC open time (optionally only from `since_ms`)."""
     df = pd.read_sql_query(
         "SELECT open_time, open, high, low, close, volume FROM candles "
-        "WHERE exchange=? AND pair=? AND interval=? ORDER BY open_time",
+        "WHERE exchange=? AND pair=? AND interval=? AND open_time >= ? ORDER BY open_time",
         conn,
-        params=(exchange, pair, interval),
+        params=(exchange, pair, interval, since_ms or 0),
     )
     df.index = pd.to_datetime(df.pop("open_time"), unit="ms", utc=True)
     df.index.name = "open_time"
@@ -65,12 +65,12 @@ def load_candles(
 
 
 def load_clean_candles(
-    conn: sqlite3.Connection, exchange: str, pair: str, interval: str
+    conn: sqlite3.Connection, exchange: str, pair: str, interval: str, since_ms: int | None = None
 ) -> pd.DataFrame:
     """Like load_candles but with corrupt rows removed. USE THIS in backtests and strategies."""
     from ctrader.data.validate import bad_row_mask  # local import avoids a cycle
 
-    df = load_candles(conn, exchange, pair, interval)
+    df = load_candles(conn, exchange, pair, interval, since_ms)
     if df.empty:
         return df
     return df[~bad_row_mask(df, interval)]

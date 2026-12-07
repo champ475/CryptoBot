@@ -107,6 +107,9 @@ class PaperSettings(BaseModel):
     run_delay_s: int = 120                 # wait this long after a bar closes before acting
     heartbeat_grace_s: int = 7200          # alert if a due bar is this late
     poll_s: int = 30
+    # Live mode: if set, fetch only the newest `live_window` closed candles each bar (no history
+    # download) and give the strategy just that window. Needed for 1m runs.
+    live_window: int | None = None
     risk: RiskSettings = Field(default_factory=RiskSettings)
 
 

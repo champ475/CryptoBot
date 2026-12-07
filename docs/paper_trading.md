@@ -3,7 +3,7 @@
 A virtual account that trades like the real thing: real closed candles, real live prices, the same cost model as the backtester, and every decision saved to the database. No real orders are ever placed (`CoinDCXBroker` deliberately raises until Phase 6).
 
 ## What happens on each bar
-1. The daemon waits until a daily bar has closed (plus `run_delay_s`), then downloads new candles.
+1. The daemon waits until a bar has closed (plus `run_delay_s`), then fetches new candles. In live mode (`paper.live_window`, used by the current 1-minute run) it fetches only the newest closed candles from the exchange each minute; no history is downloaded.
 2. The strategy decides using closed bars only.
 3. The **risk manager** checks the decision (position cap, total exposure, daily loss limit, drawdown circuit breaker). A decision can be reduced or blocked, never enlarged.
 4. The **paper broker** fills at the live order-book mid price plus slippage, charging fee + GST and TDS. It uses the backtester's own rebalance code, so the two cannot drift apart.
@@ -34,9 +34,16 @@ All of this is read-only and safe while the daemon runs (the database is in WAL 
 - The daemon rewrites `reports/paper/<run_id>/` after every processed bar: `trades.csv` (every fill), `round_trips.csv` (entry to exit per position, P&L before and after tax), `equity.csv`, `decisions.csv` (strategy target vs risk-adjusted weights), `log.csv`, `summary.md`. Open them in Excel or pandas any time (times are UTC). If a CSV is open in Excel when the daemon refreshes it, that refresh is skipped and logged; trading is not affected.
 - Telegram: `/trades` (last 10) and `/report`.
 
-Current run (started 2026-12-07): `donchian` entry 20 / exit 10 on 4h bars, BTC/ETH/SOL, INR 1,00,000 virtual. Donchian did **not** pass Phase 3; this run tests the system and produces trades to study, not profit. `paper replay` on this config since 2023: 848 trades, identical to the backtester.
+Current run (started 2026-12-07 12:51 UTC): `trend_pullback` on **live 1-minute candles**, BTC/ETH/SOL, INR 1,00,000 virtual (owner's choice; the rules for judging it are in `docs/criteria.md`, "1-minute paper forward test"). It has no backtest: this run is the test. The previous system-test run (`donchian` 20/10 on 4h, no trades) is archived as `default@20261207-054730`.
 
-Which strategy and pairs: `paper:` in `config/settings.yaml` (placeholder: `buy_and_hold` BTC, just to prove the plumbing). The strategy, parameters and pairs are saved when you run `init`, so editing the config does not silently change a running account. To switch strategy: `ctrader paper init --reset` (the old run is archived and stays visible in the dashboard's Runs history).
+### Live 1-minute mode and the cost gate
+- Each minute the bot fetches the newest 1000 closed 1-minute candles per pair (`paper.live_window`), stores them, and gives the strategy only that window. A gap from downtime longer than the window stays a gap. Only the chart strategies (`trend_pullback`, `candle_reversal`, `squeeze_breakout`, `confluence`) can run this way; `init` refuses strategies that count bars.
+- `trend_pullback` buys a dip in an uptrend (price above its 200-bar average, RSI dipped below 35) only when a bullish reversal candle (hammer, engulfing, piercing, morning star) confirms it. Target: the highest high of the last 240 bars. Stop: just under the reversal candle's low. Exits: stop, target, trend break, or a bearish reversal candle once in profit.
+- **Cost gate:** an entry is taken only if the after-tax profit at the target is larger than the round-trip cost (0.50%: fee + GST + slippage, both sides), and the target is at least 1.5x as far away as the stop. TDS is not counted in the gate (it is credited against tax) but is still charged on every sell. On 1-minute charts most dips are too small to pay for a trade, so **expect few trades**.
+- Altcoins are bought only while BTC is above its 200-bar average.
+- Every signal the strategy saw on a bar, and why it bought, sold or skipped it (e.g. `cost gate: target +0.62% leaves 0.08% after costs and tax`), is saved with that bar's decision: dashboard **Activity** tab, `decisions.csv`, and `logs/ctrader.log`.
+
+Which strategy and pairs: `paper:` in `config/settings.yaml`. The strategy, parameters and pairs are saved when you run `init`, so editing the config does not silently change a running account. To switch strategy: `ctrader paper init --reset` (the old run is archived and stays visible in the dashboard's Runs history).
 
 Risk limits (also in `paper.risk`): max position 100%, max exposure 100%, no buying after a 5% loss in a UTC day, circuit breaker at a 40% drawdown from peak (goes to cash and stays halted until you send `/resume`), and trading is skipped if the live price is more than 10% from the last close.
 
@@ -54,6 +61,12 @@ Start-ScheduledTask -TaskName CtraderPaper
 powercfg /change standby-timeout-ac 0          # never sleep on power
 ```
 `scripts\run_paper.ps1` restarts the daemon 30 s after any exit, and the task restarts it if the script itself dies. Logs: `logs\ctrader.log` and `logs\paper_task.log`. A late-bar heartbeat alert fires if a bar is more than `heartbeat_grace_s` overdue.
+
+To stop it (e.g. before `paper init --reset`): `Stop-ScheduledTask` alone leaves the trader process running, so stop that too:
+```
+Stop-ScheduledTask -TaskName CtraderPaper
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'paper run|run_paper\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
 
 ## What is verified, and what is not
 Verified by tests and a live smoke test: fills and costs, the risk rules, atomic saves and crash-safe restart, one trade per bar, pause/halt/resume, heartbeat, command authorisation, and that **replaying history through the paper engine produces exactly the backtester's trades** (checked for ma_cross, donchian and momentum_rotation, with and without costs).

@@ -8,6 +8,7 @@ Background and constraints: `IDEA.md`. Session handoff / how to run: `CLAUDE.md`
 | 1. Foundation + data pipeline | **DONE** (2026-12-06) |
 | 2. Backtester | **DONE** (2026-12-06) |
 | 3. Strategy research | **DONE** (2026-12-06): no strategy passed; holdout untouched |
+| 3b. Chart strategies + candlesticks | **BUILT** (2026-12-07): 4 strategies, grids declared in `docs/criteria.md`; backtests not run yet |
 | 4. Paper-trading engine | **BUILT** (2026-12-06); the unattended 5-day run and a real Telegram bot still need the owner |
 | 5. Paper evaluation | pending |
 | 6. Live pilot | pending |
@@ -107,7 +108,7 @@ Delivered: `strategies/{indicators,ma_cross,donchian,momentum_rotation,vol_targe
 Rules: no strategy results are viewed before criteria exist; no tuning on the holdout; every run is logged.
 
 ## PHASE 4 — Paper-trading engine
-**Status: BUILT 2026-12-06** (details and what is still unverified: `docs/paper_trading.md`). Delivered: `broker/{base,paper,coindcx stub}`, `risk/manager`, `notify/telegram`, `app/{paper_store,runner,paper_app,commands,daemon,replay}`, CLI `ctrader paper ...`, Windows Task Scheduler scripts in `scripts/`, 190 tests. Replay through the paper engine matches the backtester exactly. 2026-12-07: Telegram bot verified; paper run started as the `CtraderPaper` task (donchian 20/10, 4h, BTC/ETH/SOL; a system test, not a passing strategy); trade views/exports added (`paper trades|report`, `reports/paper/default/`). Local web dashboard added (`ctrader dashboard`; runs are archived on `init --reset`, not wiped). Still needed: the 5+ day unattended run (check on or after 2026-12-12) and a strategy worth running.
+**Status: BUILT 2026-12-06** (details and what is still unverified: `docs/paper_trading.md`). Delivered: `broker/{base,paper,coindcx stub}`, `risk/manager`, `notify/telegram`, `app/{paper_store,runner,paper_app,commands,daemon,replay}`, CLI `ctrader paper ...`, Windows Task Scheduler scripts in `scripts/`, 190 tests. Replay through the paper engine matches the backtester exactly. 2026-12-07: Telegram bot verified; paper run started as the `CtraderPaper` task (donchian 20/10, 4h, BTC/ETH/SOL; a system test, not a passing strategy); trade views/exports added (`paper trades|report`, `reports/paper/default/`). Local web dashboard added (`ctrader dashboard`; runs are archived on `init --reset`, not wiped). 2026-12-07 12:51 UTC: switched by the owner to a **1-minute live forward test** of `trend_pullback` (live candles, no history download, cost gate; rules in `docs/criteria.md`); the donchian run is archived. Still needed: the 5+ day unattended run (it restarted with the switch: check on or after 2026-12-12 13:00 UTC) and a strategy that passes.
 
 - `broker/base.py` interface; `PaperBroker` (virtual ₹1,00,000; fills against live ticker/order book with fee, GST, TDS, slippage, latency) and a `CoinDCXBroker` stub.
 - `risk/`: max position %, max total exposure, daily loss limit, drawdown circuit breaker; all enforced before any order.

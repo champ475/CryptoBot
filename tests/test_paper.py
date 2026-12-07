@@ -320,6 +320,22 @@ def test_telegram_notifier_never_raises_and_never_logs_the_token(caplog):
     assert NullNotifier().send("x") is False
 
 
+def test_telegram_notifier_also_logs_each_alert(caplog):
+    class Ok:
+        def post(self, *a, **k):
+            class R:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {}
+            return R()
+
+    with caplog.at_level("INFO"):
+        assert TelegramNotifier("SECRET123", "42", session=Ok()).send("BUY 1 BTC") is True
+    assert "[alert] BUY 1 BTC" in caplog.text and "SECRET123" not in caplog.text
+
+
 def test_telegram_notifier_posts_expected_payload():
     calls = []
 

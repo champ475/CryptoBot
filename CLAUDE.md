@@ -3,11 +3,11 @@
 Automated spot crypto trading on CoinDCX (India): backtest -> paper trade -> small live pilot. Read `IDEA.md` (why/constraints) and `PLAN.md` (phases, status, verified facts) first.
 
 ## Current state
-Phases 1 (data), 2 (backtester) and 3 (strategy research) are complete. Phase 3 result: none of the 5 strategies passed `docs/criteria.md`; the holdout was never touched (`docs/phase3_results.md`). Next is an owner decision: new strategy ideas (declare grids in `docs/criteria.md` first) or Phase 4 plumbing. Phase 4 (paper-trading engine) and a strategy scoring system are built (`docs/paper_trading.md`, `docs/scoring.md`); Telegram bot verified; the paper daemon runs as the `CtraderPaper` scheduled task since 2026-12-07 (donchian 4h BTC/ETH/SOL as a system test, not a passing strategy). Trades/analysis: `ctrader dashboard` (web UI, run history), `ctrader paper trades|report`, CSVs in `reports/paper/default/`. `paper init --reset` archives the old run. Still to come: the 5-day unattended check and a real strategy. Spec in `PLAN.md`.
+Phases 1 (data), 2 (backtester) and 3 (strategy research) are complete. Phase 3 result: none of the 5 strategies passed `docs/criteria.md`; the holdout was never touched (`docs/phase3_results.md`). New strategy ideas need their grids declared in `docs/criteria.md` first. Phase 4 (paper-trading engine) and a strategy scoring system are built (`docs/paper_trading.md`, `docs/scoring.md`); Telegram bot verified; the paper daemon runs as the `CtraderPaper` scheduled task. Since 2026-12-07 12:51 UTC it is a **1-minute live forward test** of `trend_pullback` on BTC/ETH/SOL (owner's choice: live candles, no bulk 1m download, cost gate; no backtest exists for it; judging rules in `docs/criteria.md`). Phase 3b (2026-12-07): four chart strategies with candlestick patterns (`trend_pullback`, `candle_reversal`, `squeeze_breakout`, `confluence`), grids declared in `docs/criteria.md`, backtests on stored 1d/1h data not run yet. Trades/analysis: `ctrader dashboard` (web UI, run history), `ctrader paper trades|report`, CSVs in `reports/paper/default/`. `paper init --reset` archives the old run (stop the task AND the leftover `paper run` process first, see `docs/paper_trading.md`). Still to come: the 5-day unattended check (on/after 2026-12-12 13:00 UTC), the Phase 3b backtests, and a strategy that passes. Spec in `PLAN.md`.
 
 ## Setup and commands (Windows, PowerShell or Git Bash)
 ```
-.venv\Scripts\python -m pytest -q          # tests (200 pass)
+.venv\Scripts\python -m pytest -q          # tests (223 pass)
 .venv\Scripts\ruff check src tests         # lint
 .venv\Scripts\ctrader data update          # fetch new closed candles for all configured pairs
 .venv\Scripts\ctrader data validate        # gap / OHLC checks (1h/4h gaps are known and expected)
@@ -35,7 +35,7 @@ If `.venv` is missing: `py -3.11 -m venv .venv` then `.venv\Scripts\python -m pi
 
 ## Layout
 `src/ctrader/{config,db,logging_setup,cli}.py`, `src/ctrader/data/{coindcx_client,downloader,store,validate}.py`, `config/settings.yaml`, `tests/`.
-`src/ctrader/backtest/{costs,portfolio,engine,metrics,benchmarks,validation,report,research}.py`, `src/ctrader/strategies/{base,reference,indicators,ma_cross,donchian,momentum_rotation,vol_target_trend,dca_trend}.py`.
+`src/ctrader/backtest/{costs,portfolio,engine,metrics,benchmarks,validation,report,research}.py`, `src/ctrader/strategies/{base,reference,indicators,ma_cross,donchian,momentum_rotation,vol_target_trend,dca_trend}.py`; chart strategies: `strategies/{npind,candles,chart_base,trend_pullback,candle_reversal,squeeze_breakout,confluence}.py` (finite-window indicators, timestamp-tracked state, cost gate, safe on a live sliding window).
 `src/ctrader/{broker,risk,notify,app}/` (paper broker, risk manager, Telegram, runner/daemon/store/replay/paper_report), `src/ctrader/dashboard/{data,server}.py` + `static/index.html` (local read-only dashboard), `scripts/` (Windows task).
 Planned: live `CoinDCXBroker` (Phase 6).
 

@@ -16,7 +16,7 @@ from ctrader.broker.paper import PaperBroker
 from ctrader.config import Settings
 from ctrader.data import INTERVAL_MS, store
 from ctrader.data.coindcx_client import CoinDCXClient
-from ctrader.data.downloader import sync_all
+from ctrader.data.downloader import sync_all, sync_recent
 from ctrader.risk.manager import RiskManager
 from ctrader.strategies import get_strategy
 
@@ -63,7 +63,10 @@ def init_run(conn: sqlite3.Connection, settings: Settings, rate: float | None = 
             archived = ps.archive()
     if pc.strategy not in __import__("ctrader.strategies", fromlist=["REGISTRY"]).REGISTRY:
         raise KeyError(f"Unknown strategy {pc.strategy!r}")
-    get_strategy(pc.strategy, **pc.params)  # fail now, not on the first bar
+    strat = get_strategy(pc.strategy, **pc.params)  # fail now, not on the first bar
+    if pc.live_window and not getattr(strat, "supports_window", False):
+        raise ValueError(f"{pc.strategy!r} counts bars, so it cannot run on a sliding live window "
+                         "(paper.live_window). Use a chart strategy, e.g. trend_pullback.")
     rate = rate or pc.usdt_inr_rate
     if rate is None:
         rate = _mid_and_spread((client or CoinDCXClient()).get_orderbook(RATE_PAIR))[0]
@@ -123,6 +126,11 @@ class PaperApp:
     # ---- data ----
     def _sync(self) -> None:
         s = self.settings
+        if s.paper.live_window:
+            sync_recent(self.conn, self.client or CoinDCXClient(s.data.min_request_interval_s),
+                        s.data.exchange, self.pairs, self.interval,
+                        min(s.paper.live_window, s.data.request_limit))
+            return
         derived = {k: (v.source, v.rule) for k, v in s.data.derived_intervals.items()}
         native = [self.interval] if self.interval in s.data.native_intervals else \
             [s.data.derived_intervals[self.interval].source]
@@ -130,8 +138,12 @@ class PaperApp:
                  s.data.exchange, self.pairs, native, derived, s.data.request_limit)
 
     def _latest_common_bar(self) -> tuple[int, dict[str, pd.DataFrame]] | None:
-        ex = self.settings.data.exchange
-        frames = {p: store.load_clean_candles(self.conn, ex, p, self.interval) for p in self.pairs}
+        ex, window = self.settings.data.exchange, self.settings.paper.live_window
+        since = None
+        if window:
+            since = int(self.now_fn() * 1000) - (window + 1) * INTERVAL_MS[self.interval]
+        frames = {p: store.load_clean_candles(self.conn, ex, p, self.interval, since)
+                  for p in self.pairs}
         if any(df.empty for df in frames.values()):
             return None
         newest = max(int(df.index[-1].value // 1_000_000) for df in frames.values())
@@ -159,7 +171,7 @@ class PaperApp:
         last_close = {p: float(df["close"].iloc[-1]) for p, df in history.items()}
         res = self.runner.step(history, prices, pd.Timestamp(now_ms, unit="ms", tz="UTC"),
                                spreads, last_close, {"processed_bar_ms": bar_ms})
-        self.store.log("INFO", f"bar {pd.Timestamp(bar_ms, unit='ms', tz='UTC'):%Y-%m-%d}: "
+        self.store.log("INFO", f"bar {pd.Timestamp(bar_ms, unit='ms', tz='UTC'):%Y-%m-%d %H:%M}: "
                                f"{len(res.trades)} trade(s), equity {res.equity:,.2f}"
                                + (f", skipped: {res.skipped}" if res.skipped else ""))
         return res

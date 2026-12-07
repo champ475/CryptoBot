@@ -128,7 +128,9 @@ def summary(st: PaperStore, conn: sqlite3.Connection, exchange: str = "coindcx",
     last = curve.index[-1] if len(curve) else created
     dec = pd.read_sql_query("SELECT reasons FROM paper_decisions WHERE run_id=?", conn,
                             params=(st.run_id,))
-    interventions = int(sum(bool(json.loads(r)) for r in dec["reasons"])) if len(dec) else 0
+    # risk interventions only; "strategy: ..." notes explain the strategy's own choices
+    interventions = int(sum(any(not x.startswith("strategy:") for x in json.loads(r))
+                            for r in dec["reasons"])) if len(dec) else 0
     spreads = trades["spread_bps"].dropna() if not trades.empty else pd.Series(dtype=float)
     slip = ((trades["price"] / trades["ref_price"] - 1.0).abs() * 1e4) if not trades.empty \
         else pd.Series(dtype=float)

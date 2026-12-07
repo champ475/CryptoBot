@@ -89,6 +89,31 @@ def update(
     return new_rows
 
 
+def sync_recent(
+    conn: sqlite3.Connection,
+    source: CandleSource,
+    exchange: str,
+    pairs: list[str],
+    interval: str,
+    limit: int = 1000,
+    now_ms: int | None = None,
+) -> dict[str, int]:
+    """Live mode: store only the newest `limit` CLOSED candles per pair (one request each).
+    Never walks back through history, so a 1m paper run needs no bulk download. A gap left by
+    downtime longer than `limit` bars is kept as a gap (never filled)."""
+    step = INTERVAL_MS[interval]
+    now_ms = now_ms or int(time.time() * 1000)
+    out: dict[str, int] = {}
+    for pair in pairs:
+        try:
+            got = _closed_only(source.get_candles(pair, interval, None, None, limit), step, now_ms)
+            out[pair] = upsert_candles(conn, exchange, pair, interval, got)
+        except Exception as exc:  # noqa: BLE001  one bad pair must not stop the rest
+            log.error("%s %s live sync failed: %s", pair, interval, exc)
+            out[pair] = -1
+    return out
+
+
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     """Aggregate OHLCV to a coarser interval aligned to UTC; drops incomplete bins."""
     src_step = df.index.to_series().diff().median()

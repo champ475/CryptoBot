@@ -358,7 +358,7 @@ function viewActivity() {
   const D = r.decisions;
   return `<div class="grid g-main"><div class="card"><h2>Decisions (newest ${D.length}) <span class="right small muted">one per processed bar</span></h2>
     ${D.length ? `<div class="tablewrap"><table><thead><tr><th>Time</th><th>Strategy wanted</th><th>After risk checks</th><th>Notes</th></tr></thead><tbody>
-    ${D.map(d => `<tr><td>${dt(d.t)}</td><td>${fw(d.target)}</td><td>${fw(d.adjusted)}</td><td class="small ${d.reasons.length ? "lvl-WARN" : "muted"}" style="white-space:normal">${d.reasons.map(esc).join("; ") || "—"}</td></tr>`).join("")}
+    ${D.map(d => `<tr><td>${dt(d.t)}</td><td>${fw(d.target)}</td><td>${fw(d.adjusted)}</td><td class="small ${d.reasons.some(x => !x.startsWith("strategy:")) ? "lvl-WARN" : d.reasons.length ? "" : "muted"}" style="white-space:normal">${d.reasons.map(esc).join("; ") || "—"}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="empty">No decisions yet.</div>`}</div>
     <div class="card"><h2>Run log</h2>${r.log.length ? `<table><tbody>${r.log.map(l => `<tr><td class="small muted">${dt(l.t)}</td><td class="small lvl-${esc(l.level)}">${esc(l.level)}</td><td class="small" style="white-space:normal">${esc(l.message)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Empty.</div>`}</div></div>`;
 }
